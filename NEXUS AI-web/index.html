@@ -5,9 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#EFF6FF" />
   <title>NE&gt;&lt;US AI · Web Workspace</title>
-  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="manifest" href="manifest.webmanifest?v=15" />
   <link rel="icon" type="image/svg+xml" href="assets/nexus_logo.svg" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..24,400,0..1,0" />
+  <link rel="stylesheet" href="styles.css?v=15" />
+  <script>
+    (function () {
+      try {
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.getRegistrations().then(function (regs) {
+            if (regs && regs.length > 0) {
+              Promise.all(regs.map(function (r) { return r.unregister(); })).then(function () {
+                if ("caches" in window) {
+                  caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  }).finally(function () {
+                    if (!sessionStorage.getItem("nexus_sw_purged_v15")) {
+                      sessionStorage.setItem("nexus_sw_purged_v15", "1");
+                      window.location.reload();
+                    }
+                  });
+                }
+              });
+            }
+          });
+        }
+      } catch (_) {}
+    })();
+  </script>
 </head>
 <body>
   <!-- Ambient light orbs for Liquid Glass refraction -->
@@ -31,29 +58,29 @@
         class="framed-logo-hero"
       />
       <p class="auth-subtitle">
-        Investigación, análisis de datos en tiempo real, estudio de código en vivo y sincronización directa en servidor Cloud.
+        Investigación, análisis de datos en tiempo real, estudio de código en vivo y conexión directa con la API oficial de Gemini.
       </p>
 
       <div class="feature-list">
         <div class="feature-item">
-          <span class="feature-icon" aria-hidden="true">✦</span>
+          <span class="feature-icon" aria-hidden="true"><span class="ms-icon">auto_awesome</span></span>
           <div>
-            <strong>Firebase AI Logic Integrado</strong>
-            <p>Sin pedir claves locales: conectado al motor Gemini en la nube.</p>
+            <strong>IA Integrada Sin API Key</strong>
+            <p>Funciona al instante sin código de Gemini ni Google AI Studio (y admite claves opcionales en Ajustes).</p>
           </div>
         </div>
         <div class="feature-item">
-          <span class="feature-icon" aria-hidden="true">☁️</span>
+          <span class="feature-icon" aria-hidden="true"><span class="ms-icon">cloud_done</span></span>
           <div>
-            <strong>Guardado en Servidor (Firestore &amp; Node)</strong>
-            <p>Tus chats, proyectos de código y ajustes se guardan en el servidor.</p>
+            <strong>Modo Local o Cloud Sync</strong>
+            <p>Guarda tus chats en localStorage, Cloud Firestore o servidor Node opcional.</p>
           </div>
         </div>
         <div class="feature-item">
-          <span class="feature-icon" aria-hidden="true">&lt;/&gt;</span>
+          <span class="feature-icon" aria-hidden="true"><span class="ms-icon">code</span></span>
           <div>
-            <strong>Code Studio + Liquid Glass</strong>
-            <p>Edita HTML/CSS/JS en vivo y arrastra imágenes o archivos al chat.</p>
+            <strong>Code Studio + Conversor SVG</strong>
+            <p>Edita HTML/CSS/JS en vivo, pega con Ctrl+V y convierte SVG a PNG/JPEG automático.</p>
           </div>
         </div>
       </div>
@@ -68,11 +95,11 @@
           <input
             id="access-code-input"
             type="password"
-            placeholder="Código opcional o Modo Developer"
+            placeholder="PIN opcional (vacío para entrar directo)"
             autocomplete="off"
           />
           <button id="btn-enter-dev" class="btn-secondary" type="button">
-            Modo Dev
+            Entrar gratis
           </button>
         </div>
       </div>
@@ -81,7 +108,7 @@
 
   <!-- MAIN APPLICATION SHELL -->
   <div id="app-shell" class="app-shell hidden">
-    <!-- Top Header -->
+    <!-- Top Header (matching APK TopAppBar icons) -->
     <header class="top-bar liquid-glass-header">
       <div class="top-bar-left">
         <img
@@ -90,17 +117,20 @@
           class="framed-logo-topbar"
         />
         <span id="dev-badge" class="pill-badge hidden">DEV</span>
-        <span id="sync-badge" class="status-badge online">☁️ Servidor</span>
+        <span id="sync-badge" class="status-badge online">
+          <span class="ms-icon ms-icon-sm" aria-hidden="true">auto_awesome</span>
+          <span>IA Directa</span>
+        </span>
       </div>
       <div class="top-bar-actions">
-        <button id="btn-quick-theme" class="icon-btn" title="Tema y apariencia" aria-label="Cambiar tema y apariencia">
-          <span>Aa</span>
+        <button id="btn-quick-theme" class="icon-btn" title="Tamaño de letra y contraste" aria-label="Cambiar tamaño de letra y contraste">
+          <span class="ms-icon" aria-hidden="true">format_size</span>
         </button>
         <button id="btn-tools-open" class="icon-btn" title="Herramientas" aria-label="Abrir herramientas">
-          <span>✨</span>
+          <span class="ms-icon" aria-hidden="true">auto_fix_high</span>
         </button>
-        <button id="btn-alerts" class="icon-btn" title="Estado del servidor" aria-label="Estado del servidor">
-          <span>🔔</span>
+        <button id="btn-alerts" class="icon-btn" title="Estado de conexión y alertas" aria-label="Estado de conexión">
+          <span class="ms-icon" aria-hidden="true">notifications</span>
           <span id="alerts-count" class="badge-dot hidden">0</span>
         </button>
       </div>
@@ -110,35 +140,68 @@
     <main class="main-viewport">
       <!-- TAB 0: CHAT / RESEARCH -->
       <section id="view-chat" class="tab-view active" aria-label="Chat e Investigación">
-        <!-- Workspace Mode Strip -->
+        <!-- Workspace Mode Strip (matching APK ResearchScreen icons) -->
         <div class="mode-strip">
-          <button class="mode-pill active" data-mode="RESEARCH" type="button">💬 Chat</button>
-          <button class="mode-pill" data-mode="DATA" type="button">📊 Datos</button>
-          <button class="mode-pill" data-mode="IMAGE" type="button">🖼️ Imágenes</button>
-          <button class="mode-pill" data-mode="CODE" type="button">&lt;/&gt; Código</button>
-          <button id="btn-new-thread" class="mode-pill action-pill" type="button">+ Nuevo</button>
+          <button class="mode-pill active" data-mode="RESEARCH" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">chat</span>
+            <span>Chat</span>
+          </button>
+          <button class="mode-pill" data-mode="DATA" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">analytics</span>
+            <span>Datos</span>
+          </button>
+          <button class="mode-pill" data-mode="IMAGE" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">image</span>
+            <span>Imágenes</span>
+          </button>
+          <button class="mode-pill" data-mode="CODE" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">code</span>
+            <span>Código</span>
+          </button>
+          <button id="btn-new-thread" class="mode-pill action-pill" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">add</span>
+            <span>Nuevo</span>
+          </button>
         </div>
 
         <!-- Sub-controls Strip -->
         <div class="sub-strip">
           <select id="model-select" class="sub-chip" aria-label="Modelo de IA">
-            <option value="gemini-3.8-flash">Flash 3.8</option>
-            <option value="gemini-3.8-flash-thinking">Think 3.8</option>
-            <option value="gemini-3.5-flash-lite">Lite 3.5</option>
+            <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash-Lite</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+            <option value="gemini-3-flash">Gemini 3 Flash</option>
             <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
           </select>
-          <button id="btn-web-search" class="sub-chip toggleable" type="button">🌐 Búsqueda + citas</button>
-          <button id="btn-deep-research" class="sub-chip toggleable" type="button">🔎 Deep Research</button>
-          <button id="btn-open-tools-sub" class="sub-chip" type="button">⚡ Herramientas</button>
+          <button id="btn-web-search" class="sub-chip toggleable" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">public</span>
+            <span>Búsqueda + citas</span>
+          </button>
+          <button id="btn-deep-research" class="sub-chip toggleable" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">travel_explore</span>
+            <span>Deep Research</span>
+          </button>
+          <button id="btn-open-tools-sub" class="sub-chip" type="button">
+            <span class="ms-icon ms-icon-sm" aria-hidden="true">auto_fix_high</span>
+            <span>Herramientas</span>
+          </button>
+        </div>
+
+        <!-- Non-blocking API Key Notice (shown when no Gemini API key is configured yet) -->
+        <div id="api-key-notice" class="api-key-notice hidden" role="status">
+          <div class="api-key-notice-text">
+            <strong><span class="ms-icon ms-icon-sm" aria-hidden="true">key</span> Configura tu API Key de Gemini</strong>
+            <span>Pega tu clave de Google AI Studio en <em>Ajustes</em> para activar el chat directo.</span>
+          </div>
+          <button id="btn-notice-go-settings" class="btn-primary-sm" type="button">Ir a Ajustes</button>
         </div>
 
         <!-- Chat Scroll Area + Drag Drop Zone -->
         <div id="chat-drop-zone" class="chat-scroll-area">
-          <!-- Post-login Empty State (No duplicate center logo) -->
+          <!-- Post-login Empty State -->
           <div id="empty-chat-state" class="empty-chat-state">
             <h1 id="empty-greeting">¡Hola! Qué bueno verte por aquí</h1>
             <p id="empty-subtitle">
-              Escribe, suelta imágenes o archivos aquí, usa el micrófono o abre el estudio de código.
+              Escribe, pega con Ctrl+V o suelta imágenes, archivos SVG, código o documentos aquí.
             </p>
             <div id="starter-cards" class="starter-cards"></div>
           </div>
@@ -149,9 +212,9 @@
           <!-- Drag Overlay -->
           <div id="drag-overlay" class="drag-overlay hidden" aria-hidden="true">
             <div class="drag-overlay-box liquid-glass-panel">
-              <div class="drag-icon">☁️</div>
-              <strong>Suelta imágenes, código o archivos aquí</strong>
-              <span>Se adjuntarán automáticamente a tu conversación actual.</span>
+              <div class="drag-icon"><span class="ms-icon ms-icon-xl">cloud_upload</span></div>
+              <strong>Suelta imágenes, SVG, código o archivos aquí</strong>
+              <span>Los SVG se convierten automáticamente a PNG y JPEG al adjuntarse.</span>
             </div>
           </div>
         </div>
@@ -159,7 +222,7 @@
         <!-- Attachments Preview Strip -->
         <div id="attachments-strip" class="attachments-strip hidden"></div>
 
-        <!-- Liquid Glass Floating Pill Chat Composer -->
+        <!-- Liquid Glass Floating Pill Chat Composer (matching APK ResearchScreen icons) -->
         <div class="composer-wrapper">
           <div class="composer-box liquid-glass-composer">
             <textarea
@@ -172,13 +235,24 @@
               <div class="composer-tools-left">
                 <input id="file-input" type="file" multiple class="hidden" />
                 <input id="image-input" type="file" accept="image/*" multiple class="hidden" />
-                <button id="btn-attach-file" class="icon-btn-sm" type="button" title="Adjuntar archivos">📎</button>
-                <button id="btn-attach-image" class="icon-btn-sm" type="button" title="Adjuntar imágenes">🖼️</button>
-                <button id="btn-voice-input" class="icon-btn-sm" type="button" title="Dictado por voz">🎙️</button>
-                <button id="btn-export-bundle" class="icon-btn-sm" type="button" title="Descargar proyecto web HTML">📦</button>
+                <button id="btn-attach-file" class="icon-btn-sm" type="button" title="Adjuntar archivos" aria-label="Adjuntar archivos">
+                  <span class="ms-icon" aria-hidden="true">attach_file</span>
+                </button>
+                <button id="btn-attach-image" class="icon-btn-sm" type="button" title="Adjuntar imágenes" aria-label="Adjuntar imágenes">
+                  <span class="ms-icon" aria-hidden="true">image</span>
+                </button>
+                <button id="btn-paste-clipboard" class="icon-btn-sm" type="button" title="Pegar imagen o texto del portapapeles" aria-label="Pegar del portapapeles">
+                  <span class="ms-icon" aria-hidden="true">content_paste</span>
+                </button>
+                <button id="btn-voice-input" class="icon-btn-sm" type="button" title="Dictado por voz" aria-label="Dictado por voz">
+                  <span class="ms-icon" aria-hidden="true">mic</span>
+                </button>
+                <button id="btn-export-bundle" class="icon-btn-sm" type="button" title="Descargar proyecto web HTML" aria-label="Descargar proyecto web">
+                  <span class="ms-icon" aria-hidden="true">folder_zip</span>
+                </button>
               </div>
-              <button id="btn-send" class="send-btn" type="button" title="Enviar">
-                ➤
+              <button id="btn-send" class="send-btn" type="button" title="Enviar" aria-label="Enviar">
+                <span class="ms-icon" aria-hidden="true">send</span>
               </button>
             </div>
           </div>
@@ -189,7 +263,7 @@
       <section id="view-library" class="tab-view" aria-label="Archivo y Conversaciones">
         <div class="section-header">
           <h2>Archivo &amp; Conversaciones</h2>
-          <p id="library-sync-subtitle">Sincronizado con el servidor y disponible en tu dispositivo.</p>
+          <p id="library-sync-subtitle">Guardado localmente y sincronizado cuando hay servidor disponible.</p>
         </div>
         <div id="library-threads-list" class="card-grid"></div>
       </section>
@@ -198,13 +272,25 @@
       <section id="view-studio" class="tab-view" aria-label="Estudio de Código">
         <div class="studio-toolbar">
           <div class="studio-tabs">
-            <button id="studio-tab-editor" class="sub-chip active" type="button">📝 Editor</button>
-            <button id="studio-tab-preview" class="sub-chip" type="button">▶️ Live Preview</button>
+            <button id="studio-tab-editor" class="sub-chip active" type="button">
+              <span class="ms-icon ms-icon-sm" aria-hidden="true">edit_note</span>
+              <span>Editor</span>
+            </button>
+            <button id="studio-tab-preview" class="sub-chip" type="button">
+              <span class="ms-icon ms-icon-sm" aria-hidden="true">play_arrow</span>
+              <span>Live Preview</span>
+            </button>
           </div>
           <div class="studio-actions">
-            <button id="btn-studio-save-cloud" class="sub-chip" type="button">☁️ Guardar</button>
+            <button id="btn-studio-save-cloud" class="sub-chip" type="button">
+              <span class="ms-icon ms-icon-sm" aria-hidden="true">cloud_upload</span>
+              <span>Guardar</span>
+            </button>
             <button id="btn-studio-reset" class="sub-chip" type="button">Plantilla</button>
-            <button id="btn-studio-download" class="btn-primary-sm" type="button">⬇ Descargar HTML</button>
+            <button id="btn-studio-download" class="btn-primary-sm" type="button">
+              <span class="ms-icon ms-icon-sm" aria-hidden="true">download</span>
+              <span>Descargar HTML</span>
+            </button>
           </div>
         </div>
 
@@ -221,19 +307,230 @@
         </div>
       </section>
 
-      <!-- TAB 3: AJUSTES / SETTINGS -->
+      <!-- TAB 3: AJUSTES / SETTINGS (matching APK SecurityAndIntegrationsScreen) -->
       <section id="view-settings" class="tab-view" aria-label="Ajustes y Servidor">
         <div class="section-header">
-          <h2>Ajustes &amp; Servidor</h2>
-          <p>Tema claro azul, barra Liquid Glass y guardado en servidor activos.</p>
+          <h2>Ajustes &amp; Configuración</h2>
+          <p>Motor Gemini, preferencias de comportamiento, SVG, accesibilidad, privacidad y sincronización.</p>
         </div>
 
         <div class="settings-stack">
+          <!-- 0. General Settings & Offline Mode -->
           <div class="settings-card liquid-glass-panel">
-            <h3>Apariencia</h3>
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">settings</span>
+              <h3>Ajustes Generales</h3>
+            </div>
+            <p id="settings-account-summary" class="muted-text">Modo local activo.</p>
+            <div class="setting-row">
+              <div>
+                <strong>Modo Sin Conexión</strong>
+                <p class="muted-text">Trabaja solo con el almacenamiento local sin enviar consultas ni sincronizar.</p>
+              </div>
+              <label class="nexus-switch" aria-label="Modo Sin Conexión">
+                <input id="toggle-forced-offline" type="checkbox" />
+                <span class="nexus-slider"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Enviar mensaje con Enter</strong>
+                <p class="muted-text">Si se desactiva, usa Shift+Enter o el botón enviar.</p>
+              </div>
+              <label class="nexus-switch" aria-label="Enviar mensaje con Enter">
+                <input id="toggle-send-on-enter" type="checkbox" checked />
+                <span class="nexus-slider"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Guardar historial automáticamente</strong>
+                <p class="muted-text">Conserva tus conversaciones en este navegador entre sesiones.</p>
+              </div>
+              <label class="nexus-switch" aria-label="Guardar historial automáticamente">
+                <input id="toggle-autosave-history" type="checkbox" checked />
+                <span class="nexus-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 1. AI Engine (Keyless / Local / Compatible / Gemini Optional) -->
+          <div class="settings-card liquid-glass-panel">
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">auto_awesome</span>
+              <h3>Motor de IA (Sin Clave u Opcional)</h3>
+            </div>
+            <p class="muted-text">
+              Funciona sin necesidad de API Key de Gemini ni Google AI Studio. Puedes elegir el motor gratuito integrado, IA local del navegador, Ollama/OpenAI/Groq o añadir una clave de Gemini opcional.
+            </p>
+            <div class="setting-row">
+              <span>Motor activo</span>
+              <select id="ai-provider-select" class="sub-chip" aria-label="Motor de IA activo">
+                <option value="auto_keyless">Automático (Sin clave · o Gemini si hay Key)</option>
+                <option value="keyless_free">IA Gratuita Sin Clave (Chat + Imágenes)</option>
+                <option value="browser_local">IA Local del Navegador (Chrome Offline)</option>
+                <option value="openai_compat">Ollama / Groq / OpenRouter / OpenAI</option>
+                <option value="gemini">Solo Gemini Directo (requiere Key)</option>
+              </select>
+            </div>
+            <div id="compat-provider-box" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+              <input
+                id="compat-base-url"
+                type="url"
+                placeholder="URL API OpenAI-compatible (ej. http://localhost:11434/v1 o https://api.groq.com/openai/v1)"
+                autocomplete="off"
+                aria-label="URL proveedor compatible"
+                style="padding:10px 12px; border-radius:14px; border:1px solid var(--border); background:var(--surface-strong);"
+              />
+              <div class="api-key-row" style="margin-top:0;">
+                <input
+                  id="compat-model-input"
+                  type="text"
+                  placeholder="Modelo (ej. llama3.2, llama-3.3-70b-versatile, gpt-4o-mini)"
+                  autocomplete="off"
+                  aria-label="Modelo compatible"
+                />
+                <input
+                  id="compat-api-key-input"
+                  type="password"
+                  placeholder="API Key (opcional para Ollama)"
+                  autocomplete="off"
+                  aria-label="API Key proveedor compatible"
+                />
+                <button id="btn-save-compat" class="btn-primary-sm" type="button">Guardar</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1B. Optional Gemini API Keys + Generation Params -->
+          <div class="settings-card liquid-glass-panel">
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">key</span>
+              <h3>API Keys de Google AI Studio y Gemini (Sincronizadas con Google)</h3>
+            </div>
+            <p class="muted-text">
+              Opcional: añade tu clave de Google AI Studio o Gemini (Google Cloud). Si inicias sesión con Google, se guardan automáticamente en tu cuenta y se comparten entre la Web y tu APK.
+            </p>
+            <div class="api-key-row">
+              <input
+                id="gemini-api-key-input"
+                type="password"
+                placeholder="AIzaSy... (API Key de Google AI Studio)"
+                autocomplete="off"
+                aria-label="API Key de Google AI Studio"
+              />
+              <button id="btn-toggle-key-vis" class="btn-secondary" type="button" title="Mostrar u ocultar clave" aria-label="Mostrar u ocultar clave">
+                <span class="ms-icon ms-icon-sm" aria-hidden="true">visibility</span>
+              </button>
+              <button id="btn-save-gemini-key" class="btn-primary-sm" type="button">Guardar AI Studio</button>
+            </div>
+            <div class="setting-row" style="padding-bottom:0; margin-top:6px;">
+              <span id="gemini-key-status" class="key-status-pill missing">Sin API Key de AI Studio</span>
+              <button id="btn-clear-gemini-key" class="btn-danger-sm hidden" type="button">Borrar</button>
+            </div>
+
+            <div class="api-key-row" style="margin-top:12px;">
+              <input
+                id="gemini-api-key2-input"
+                type="password"
+                placeholder="AIzaSy... (API Key de Gemini / Google Cloud)"
+                autocomplete="off"
+                aria-label="API Key de Gemini Google Cloud"
+              />
+              <button id="btn-toggle-key2-vis" class="btn-secondary" type="button" title="Mostrar u ocultar segunda clave" aria-label="Mostrar u ocultar segunda clave">
+                <span class="ms-icon ms-icon-sm" aria-hidden="true">visibility</span>
+              </button>
+              <button id="btn-save-gemini-key2" class="btn-primary-sm" type="button">Guardar Gemini</button>
+            </div>
+            <div class="setting-row" style="margin-top:6px;">
+              <span id="gemini-key2-status" class="key-status-pill missing">Sin API Key de Gemini</span>
+              <button id="btn-clear-gemini-key2" class="btn-danger-sm hidden" type="button">Borrar</button>
+            </div>
+            <div class="setting-row">
+              <span>Prioridad de uso</span>
+              <select id="gemini-key-priority" class="sub-chip" aria-label="Prioridad de API Key">
+                <option value="primary_first">Principal primero (2ª como respaldo)</option>
+                <option value="secondary_for_images">2ª Key para Imágenes · Principal para Chat</option>
+                <option value="secondary_first">2ª Key primero (Principal como respaldo)</option>
+              </select>
+            </div>
+            <div class="api-key-row" style="margin-top:8px;">
+              <input
+                id="gemini-endpoint-input"
+                type="url"
+                placeholder="Endpoint personalizado opcional (por defecto: generativelanguage.googleapis.com/v1beta)"
+                autocomplete="off"
+                aria-label="Endpoint Gemini personalizado"
+              />
+              <button id="btn-save-gemini-endpoint" class="btn-secondary" type="button">Aplicar URL</button>
+            </div>
+            <div class="setting-row" style="margin-top:8px;">
+              <span>Temperatura IA (<span id="temp-val">0.7</span>)</span>
+              <input id="temperature-range" type="range" min="0" max="15" value="7" aria-label="Temperatura de Gemini" />
+            </div>
+            <div style="margin-top:8px;">
+              <label for="custom-system-prompt" class="muted-text" style="display:block; margin-bottom:6px;">
+                Instrucciones personalizadas del asistente (System Prompt opcional)
+              </label>
+              <textarea
+                id="custom-system-prompt"
+                class="settings-textarea"
+                rows="2"
+                placeholder="Ej. Responde siempre de forma concisa y con ejemplos en Kotlin o TypeScript..."
+              ></textarea>
+              <div style="margin-top:6px; display:flex; justify-content:flex-end;">
+                <button id="btn-save-system-prompt" class="btn-secondary" type="button" style="padding:7px 14px;">Guardar instrucciones</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. SVG -> PNG / JPEG Automatic Transformer Settings -->
+          <div class="settings-card liquid-glass-panel">
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">transform</span>
+              <h3>Transformador Automático SVG a PNG / JPEG</h3>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Conversión automática al adjuntar o recibir SVG</strong>
+                <p class="muted-text">Convierte archivos .svg pegados, arrastrados o generados por Gemini a PNG y JPEG.</p>
+              </div>
+              <label class="nexus-switch" aria-label="Conversión automática de SVG">
+                <input id="toggle-auto-svg" type="checkbox" checked />
+                <span class="nexus-slider"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <span>Escala predeterminada</span>
+              <select id="settings-svg-scale" class="sub-chip" aria-label="Escala predeterminada SVG">
+                <option value="1">1x (Estándar)</option>
+                <option value="2" selected>2x (HD)</option>
+                <option value="4">4x (Ultra HD)</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <span>Calidad JPEG (<span id="jpeg-quality-val">92%</span>)</span>
+              <input id="jpeg-quality-range" type="range" min="70" max="100" value="92" aria-label="Calidad JPEG" />
+            </div>
+            <div class="setting-row">
+              <span>Abrir conversor manual</span>
+              <button id="btn-settings-open-svg" class="btn-primary-sm" type="button">
+                <span class="ms-icon ms-icon-sm" aria-hidden="true">transform</span>
+                <span>Abrir SVG → PNG/JPEG</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 3. Accessibility, Contrast & Theme (matching APK SecurityAndIntegrationsScreen) -->
+          <div class="settings-card liquid-glass-panel">
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">accessibility_new</span>
+              <h3>Accesibilidad, Contraste y Apariencia</h3>
+            </div>
             <div class="setting-row">
               <span>Modo de tema</span>
               <div class="segmented">
+                <button class="seg-btn" data-theme-set="system" type="button">Sistema</button>
                 <button class="seg-btn active" data-theme-set="light" type="button">Claro</button>
                 <button class="seg-btn" data-theme-set="dark" type="button">Oscuro</button>
               </div>
@@ -246,18 +543,77 @@
                 <button class="swatch" data-accent-set="emerald" style="background:#059669" title="Esmeralda" type="button"></button>
                 <button class="swatch" data-accent-set="rose" style="background:#E11D48" title="Rosa" type="button"></button>
                 <button class="swatch" data-accent-set="amber" style="background:#D97706" title="Ámbar" type="button"></button>
+                <button class="swatch" data-accent-set="classic" style="background:#334155" title="Clásico" type="button"></button>
               </div>
             </div>
             <div class="setting-row">
+              <div>
+                <strong>Contraste Máximo (AAA)</strong>
+                <p class="muted-text">Refuerza bordes y textos secundarios para máxima legibilidad.</p>
+              </div>
+              <label class="nexus-switch" aria-label="Contraste Máximo">
+                <input id="toggle-high-contrast" type="checkbox" />
+                <span class="nexus-slider"></span>
+              </label>
+            </div>
+            <div class="setting-row">
               <span>Tamaño de fuente (<span id="font-scale-val">100%</span>)</span>
-              <input id="font-scale-range" type="range" min="85" max="135" value="100" />
+              <input id="font-scale-range" type="range" min="85" max="150" value="100" aria-label="Tamaño de fuente" />
+            </div>
+            <div class="preset-row">
+              <button class="sub-chip font-preset-btn" data-font-preset="85" type="button">Pequeño</button>
+              <button class="sub-chip font-preset-btn" data-font-preset="100" type="button">Normal</button>
+              <button class="sub-chip font-preset-btn" data-font-preset="125" type="button">Grande</button>
+              <button class="sub-chip font-preset-btn" data-font-preset="150" type="button">XL</button>
             </div>
           </div>
 
+          <!-- 4. Notifications, Privacy & Data Export -->
           <div class="settings-card liquid-glass-panel">
-            <h3>Servidor &amp; Sincronización Cloud</h3>
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">shield</span>
+              <h3>Privacidad, Notificaciones y Datos</h3>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Alertas y avisos de estado</strong>
+                <p class="muted-text">Muestra notificaciones visuales cuando cambie el modelo o ocurra un error.</p>
+              </div>
+              <label class="nexus-switch" aria-label="Alertas visuales">
+                <input id="toggle-alerts-enabled" type="checkbox" checked />
+                <span class="nexus-slider"></span>
+              </label>
+            </div>
+            <div class="api-key-row">
+              <input
+                id="access-pin-input"
+                type="password"
+                placeholder="Código de acceso local opcional (para Modo Dev)"
+                autocomplete="off"
+                aria-label="Código de acceso local"
+              />
+              <button id="btn-save-access-pin" class="btn-secondary" type="button" style="padding:0 14px;">Guardar PIN</button>
+            </div>
+            <div class="setting-row" style="margin-top:8px; flex-wrap:wrap;">
+              <button id="btn-export-chats-json" class="btn-secondary" type="button" style="padding:8px 14px;">
+                <span class="ms-icon ms-icon-sm" aria-hidden="true">download</span>
+                <span>Exportar chats (.JSON)</span>
+              </button>
+              <button id="btn-clear-all-history" class="btn-danger-sm" type="button">
+                <span class="ms-icon ms-icon-sm" aria-hidden="true">delete_outline</span>
+                <span>Borrar historial local</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 5. Cloud Sync & DevOps Integrations -->
+          <div class="settings-card liquid-glass-panel">
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">cloud_upload</span>
+              <h3>Servidor &amp; Sincronización Cloud</h3>
+            </div>
             <p id="cloud-status-detail" class="muted-text">
-              Conectado a Firebase (gen-lang-client-0170236143) para IA y guardado en Cloud Firestore.
+              Opcional: conecta Google para sincronizar conversaciones en Cloud Firestore, o deja el modo local activo.
             </p>
             <div class="setting-row">
               <span id="google-account-label">Cuenta Google</span>
@@ -270,43 +626,43 @@
               <input id="server-url-input" type="url" placeholder="https://tu-servidor-nexus.onrender.com (opcional)" autocomplete="off" />
               <button id="btn-save-server-url" class="btn-primary-sm" type="button">Conectar</button>
             </div>
-            <p class="muted-text" style="margin-top:10px;">
-              Opcional: Web reCAPTCHA Enterprise Site Key si activaste App Check Web en Firebase Console:
-            </p>
-            <div class="api-key-row">
-              <input id="web-recaptcha-input" type="text" placeholder="Site key Web de App Check (opcional)" autocomplete="off" />
-              <button id="btn-save-recaptcha" class="btn-secondary" type="button">Guardar</button>
-            </div>
           </div>
 
+          <!-- 6. Session -->
           <div class="settings-card liquid-glass-panel">
-            <h3>Sesión</h3>
+            <div class="settings-card-title">
+              <span class="ms-icon" aria-hidden="true">logout</span>
+              <h3>Sesión</h3>
+            </div>
             <div class="setting-row">
               <span id="session-user-label">Sesión activa</span>
-              <button id="btn-sign-out" class="btn-danger-sm" type="button">Cerrar sesión</button>
+              <button id="btn-sign-out" class="btn-danger-sm" type="button">
+                <span class="ms-icon ms-icon-sm" aria-hidden="true">logout</span>
+                <span>Cerrar sesión</span>
+              </button>
             </div>
           </div>
         </div>
       </section>
     </main>
 
-    <!-- FLOATING LIQUID GLASS BOTTOM NAVIGATION BAR -->
+    <!-- FLOATING LIQUID GLASS BOTTOM NAVIGATION BAR (matching APK NexusMainScaffold icons) -->
     <div class="dock-container">
       <nav class="liquid-glass-dock" aria-label="Navegación principal">
         <button class="dock-item active" data-tab="view-chat" type="button">
-          <span class="dock-icon" aria-hidden="true">💬</span>
+          <span class="dock-icon" aria-hidden="true"><span class="ms-icon">chat_bubble</span></span>
           <span class="dock-label">Chat</span>
         </button>
         <button class="dock-item" data-tab="view-library" type="button">
-          <span class="dock-icon" aria-hidden="true">📁</span>
+          <span class="dock-icon" aria-hidden="true"><span class="ms-icon">folder</span></span>
           <span class="dock-label">Archivo</span>
         </button>
         <button class="dock-item" data-tab="view-studio" type="button">
-          <span class="dock-icon" aria-hidden="true">&lt;/&gt;</span>
+          <span class="dock-icon" aria-hidden="true"><span class="ms-icon">code</span></span>
           <span class="dock-label">Código</span>
         </button>
         <button class="dock-item" data-tab="view-settings" type="button">
-          <span class="dock-icon" aria-hidden="true">⚙️</span>
+          <span class="dock-icon" aria-hidden="true"><span class="ms-icon">settings</span></span>
           <span class="dock-label">Ajustes</span>
         </button>
       </nav>
@@ -321,32 +677,98 @@
           <strong>Herramientas</strong>
           <img src="assets/nexus_logo.svg" alt="NE><US" class="framed-logo-compact" />
         </div>
-        <button id="btn-tools-close" class="icon-btn-sm" type="button" aria-label="Cerrar">✕</button>
+        <button id="btn-tools-close" class="icon-btn-sm" type="button" aria-label="Cerrar">
+          <span class="ms-icon ms-icon-sm" aria-hidden="true">close</span>
+        </button>
       </div>
       <div class="tools-grid">
         <button class="tool-card" data-tool-prompt="Traduce y mejora el tono de este texto al inglés y español:" type="button">
-          <span>🌐</span><strong>Traductor Pro</strong>
+          <span class="ms-icon" aria-hidden="true">translate</span><strong>Traductor Pro</strong>
         </button>
         <button class="tool-card" data-tool-prompt="Extrae y estructura todo el texto visible (OCR) de la imagen adjunta:" type="button">
-          <span>🔍</span><strong>OCR de Imagen</strong>
+          <span class="ms-icon" aria-hidden="true">document_scanner</span><strong>OCR de Imagen</strong>
         </button>
         <button class="tool-card" data-tool-prompt="Genera un diagrama de arquitectura interactivo en HTML/SVG para:" type="button">
-          <span>🧩</span><strong>Diagrama Interactivo</strong>
+          <span class="ms-icon" aria-hidden="true">hub</span><strong>Diagrama Interactivo</strong>
         </button>
         <button class="tool-card" data-tool-prompt="Crea una mini-app HTML5/CSS/JS completa y funcional sobre:" type="button">
-          <span>⚡</span><strong>Mini-App Web</strong>
+          <span class="ms-icon" aria-hidden="true">bolt</span><strong>Mini-App Web</strong>
         </button>
         <button class="tool-card" data-tool-prompt="Analiza los datos adjuntos, calcula métricas clave y sugiere acciones:" type="button">
-          <span>📊</span><strong>Análisis de Datos</strong>
+          <span class="ms-icon" aria-hidden="true">analytics</span><strong>Análisis de Datos</strong>
+        </button>
+        <button id="btn-open-svg-converter" class="tool-card" type="button">
+          <span class="ms-icon" aria-hidden="true">transform</span><strong>SVG a PNG / JPEG</strong>
         </button>
         <button class="tool-card" data-tool-prompt="Audita este código en busca de errores, seguridad y optimización:" type="button">
-          <span>🛡️</span><strong>Auditoría de Código</strong>
+          <span class="ms-icon" aria-hidden="true">verified_user</span><strong>Auditoría de Código</strong>
         </button>
       </div>
     </div>
   </div>
 
-  <script type="module" src="firebase-cloud.js?v=3"></script>
-  <script type="module" src="app.js?v=3"></script>
+  <!-- AUTOMATIC SVG TO PNG / JPEG CONVERTER MODAL -->
+  <div id="svg-converter-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Transformador SVG a PNG o JPEG">
+    <div class="modal-sheet liquid-glass-panel" style="max-width:580px;">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <span class="ms-icon" aria-hidden="true">transform</span>
+          <strong>Transformador SVG a PNG / JPEG</strong>
+        </div>
+        <button id="btn-svg-conv-close" class="icon-btn-sm" type="button" aria-label="Cerrar">
+          <span class="ms-icon ms-icon-sm" aria-hidden="true">close</span>
+        </button>
+      </div>
+      <p class="muted-text" style="margin-top:0;">
+        También funciona en automático: al adjuntar, arrastrar o pegar (<code>Ctrl+V</code>) cualquier <code>.svg</code> en el chat, o cuando Gemini crea un SVG, se convierte solo a PNG y JPEG.
+      </p>
+      <div class="api-key-row" style="margin-bottom:10px;">
+        <input id="svg-conv-file-input" type="file" accept=".svg,image/svg+xml" class="hidden" />
+        <button id="btn-svg-conv-pick" class="btn-primary-sm" type="button">
+          <span class="ms-icon ms-icon-sm" aria-hidden="true">upload_file</span>
+          <span>Elegir archivo .SVG</span>
+        </button>
+        <select id="svg-conv-scale" class="sub-chip" aria-label="Escala de exportación">
+          <option value="1">Escala 1x</option>
+          <option value="2" selected>Escala 2x (HD)</option>
+          <option value="4">Escala 4x (Ultra HD)</option>
+        </select>
+        <select id="svg-conv-auto-format" class="sub-chip" aria-label="Formato automático al cargar">
+          <option value="preview">Solo previsualizar</option>
+          <option value="png">Auto-descargar PNG</option>
+          <option value="jpeg">Auto-descargar JPEG</option>
+        </select>
+      </div>
+      <textarea
+        id="svg-conv-code-input"
+        rows="4"
+        placeholder="...o pega aquí tu código &lt;svg&gt;...&lt;/svg&gt; para convertirlo al instante"
+        style="width:100%; border-radius:14px; border:1px solid var(--border); padding:10px; font-family:monospace; font-size:0.8rem; background:var(--surface-strong); color:var(--text);"
+      ></textarea>
+      <div id="svg-conv-result" class="generated-media-card hidden" style="margin-top:10px;">
+        <img id="svg-conv-preview-img" alt="Vista previa convertida" style="max-height:220px; margin:0 auto;" />
+        <div class="generated-media-footer">
+          <span id="svg-conv-dims">Listo</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="btn-svg-conv-dl-png" class="btn-primary-sm" type="button">
+              <span class="ms-icon ms-icon-sm" aria-hidden="true">download</span>
+              <span>PNG</span>
+            </button>
+            <button id="btn-svg-conv-dl-jpg" class="btn-primary-sm" type="button">
+              <span class="ms-icon ms-icon-sm" aria-hidden="true">download</span>
+              <span>JPEG</span>
+            </button>
+            <button id="btn-svg-conv-attach" class="btn-secondary" type="button" style="padding:4px 10px; font-size:0.78rem;">
+              <span class="ms-icon ms-icon-sm" aria-hidden="true">attach_file</span>
+              <span>Enviar al chat</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="firebase-cloud.js?v=15"></script>
+  <script type="module" src="app.js?v=15"></script>
 </body>
 </html>

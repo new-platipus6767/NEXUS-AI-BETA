@@ -42,6 +42,8 @@ data class UserProfile(
     val fontScale: Double = 1.0,
     val pushAlertsEnabled: Boolean = true,
     val highContrastMode: Boolean = true,
+    val geminiApiKey: String? = null,
+    val aiStudioApiKey: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

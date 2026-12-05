@@ -100,7 +100,17 @@ test("Owner can create and partially update UserProfile; cross-user and ghost-fi
       twoFactorEnabled: true,
       totpSecretCiphertext: "enc:v1:totp",
       fontScale: 1.25,
+      geminiApiKey: "AIzaSyGeminiExampleKey123",
+      aiStudioApiKey: "AIzaSyAiStudioExampleKey456",
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Oversized API key rejected (>300 chars)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      aiStudioApiKey: "x".repeat(301),
+      updatedAt: new Date(Date.now() - 800),
     })
   );
 

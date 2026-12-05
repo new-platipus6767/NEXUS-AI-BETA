@@ -18,6 +18,8 @@
         "fontScale": { "type": "number", "description": "Accessibility font scale factor." },
         "pushAlertsEnabled": { "type": "boolean", "description": "Whether critical system push notifications are enabled." },
         "highContrastMode": { "type": "boolean", "description": "Whether maximum contrast mode is active." },
+        "geminiApiKey": { "type": "string", "description": "Optional user-provided Gemini (Google Cloud) API key synced with Google account." },
+        "aiStudioApiKey": { "type": "string", "description": "Optional user-provided Google AI Studio API key synced with Google account." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
       },

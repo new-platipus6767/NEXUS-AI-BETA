@@ -59,7 +59,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.credentials.CredentialManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -138,6 +140,12 @@ fun SecurityAndIntegrationsScreen(
     var perplexityKeyInput by remember { mutableStateOf("") }
     var openAiKeyInput by remember { mutableStateOf("") }
     var anthropicKeyInput by remember { mutableStateOf("") }
+    var aiStudioKeyInput by remember { mutableStateOf("") }
+    var customGeminiKeyInput by remember { mutableStateOf("") }
+    var googleLinkError by remember { mutableStateOf<String?>(null) }
+    var isLinkingGoogle by remember { mutableStateOf(false) }
+    val settingsScope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     var supabaseUrlInput by remember(state.localPrefs.supabaseUrl) {
         mutableStateOf(state.localPrefs.supabaseUrl)
     }
@@ -234,13 +242,43 @@ fun SecurityAndIntegrationsScreen(
                 ) {
                     Text(
                         text = if (isCloudAuthenticated) {
-                            "Cuenta conectada: $userEmail · Sincronización en la nube activa"
+                            "Cuenta Google conectada: $userEmail · Tus claves API de Gemini/AI Studio e historial se guardan en tu cuenta."
                         } else {
-                            "Modo Developer activo · Acceso directo sin cuenta de Google (IA en vivo, editor y Room activos)"
+                            "Modo Developer activo · Inicia sesión con Google para guardar tus API Keys de Gemini/AI Studio en tu cuenta."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!isCloudAuthenticated) {
+                        if (!googleLinkError.isNullOrBlank()) {
+                            Text(
+                                text = googleLinkError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                googleLinkError = null
+                                isLinkingGoogle = true
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = { isLinkingGoogle = false },
+                                    onAuthError = { err ->
+                                        isLinkingGoogle = false
+                                        googleLinkError = err
+                                    },
+                                    scope = settingsScope,
+                                    onAuthCancelled = { isLinkingGoogle = false }
+                                )
+                            },
+                            enabled = !isLinkingGoogle,
+                            modifier = Modifier.testTag("settings_connect_google_button")
+                        ) {
+                            Text(if (isLinkingGoogle) "Conectando con Google..." else "Conectar cuenta de Google")
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -718,6 +756,100 @@ fun SecurityAndIntegrationsScreen(
                         enabled = anthropicKeyInput.isNotBlank()
                     ) {
                         Text("Guardar Anthropic Claude")
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isCloudAuthenticated) {
+                            "Claves Gemini y Google AI Studio (se guardan en tu cuenta: $userEmail)"
+                        } else {
+                            "Claves Gemini y Google AI Studio (conecta Google arriba para guardarlas en tu cuenta)"
+                        },
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    OutlinedTextField(
+                        value = aiStudioKeyInput,
+                        onValueChange = { aiStudioKeyInput = it },
+                        label = {
+                            Text(
+                                if (state.localPrefs.hasAiStudioKey) {
+                                    if (isCloudAuthenticated) {
+                                        "Google AI Studio API Key (Guardada en cuenta · actualizar)"
+                                    } else {
+                                        "Google AI Studio API Key (Guardada · actualizar)"
+                                    }
+                                } else {
+                                    "API Key de Google AI Studio (AIzaSy...)"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_studio_api_key_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                if (aiStudioKeyInput.isNotBlank()) {
+                                    onSaveExternalAiKey("ai_studio", aiStudioKeyInput.trim())
+                                    aiStudioKeyInput = ""
+                                }
+                            },
+                            enabled = aiStudioKeyInput.isNotBlank(),
+                            modifier = Modifier.testTag("save_ai_studio_key_button")
+                        ) {
+                            Text(if (isCloudAuthenticated) "Guardar en Google" else "Guardar AI Studio")
+                        }
+                        if (state.localPrefs.hasAiStudioKey) {
+                            TextButton(onClick = { onSaveExternalAiKey("ai_studio", "") }) {
+                                Text("Borrar AI Studio")
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = customGeminiKeyInput,
+                        onValueChange = { customGeminiKeyInput = it },
+                        label = {
+                            Text(
+                                if (state.localPrefs.hasCustomGeminiKey) {
+                                    if (isCloudAuthenticated) {
+                                        "Gemini API Key (Guardada en cuenta · actualizar)"
+                                    } else {
+                                        "Gemini API Key (Guardada · actualizar)"
+                                    }
+                                } else {
+                                    "API Key de Gemini / Google Cloud (AIzaSy...)"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_custom_api_key_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                if (customGeminiKeyInput.isNotBlank()) {
+                                    onSaveExternalAiKey("gemini_custom", customGeminiKeyInput.trim())
+                                    customGeminiKeyInput = ""
+                                }
+                            },
+                            enabled = customGeminiKeyInput.isNotBlank(),
+                            modifier = Modifier.testTag("save_gemini_custom_key_button")
+                        ) {
+                            Text(if (isCloudAuthenticated) "Guardar en Google" else "Guardar Gemini Key")
+                        }
+                        if (state.localPrefs.hasCustomGeminiKey) {
+                            TextButton(onClick = { onSaveExternalAiKey("gemini_custom", "") }) {
+                                Text("Borrar Gemini Key")
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))

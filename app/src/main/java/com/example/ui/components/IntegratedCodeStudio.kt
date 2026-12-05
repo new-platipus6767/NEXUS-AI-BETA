@@ -234,7 +234,7 @@ fun IntegratedCodeWorkspace(
                 Spacer(modifier = Modifier.width(5.dp))
                 Text("Vercel", style = MaterialTheme.typography.labelMedium)
             }
-            ArtifactFormat.entries.forEach { fmt ->
+            ArtifactFormat.packageFormats.forEach { fmt ->
                 OutlinedButton(
                     onClick = { onBuildArtifactInChat(fmt) },
                     shape = CircleShape,
@@ -245,7 +245,7 @@ fun IntegratedCodeWorkspace(
                         imageVector = when (fmt) {
                             ArtifactFormat.APK -> Icons.Outlined.Android
                             ArtifactFormat.AAB -> Icons.Outlined.Inventory2
-                            ArtifactFormat.ZIP -> Icons.Outlined.FolderZip
+                            ArtifactFormat.ZIP, ArtifactFormat.PNG -> Icons.Outlined.FolderZip
                         },
                         contentDescription = null,
                         modifier = Modifier.size(14.dp)

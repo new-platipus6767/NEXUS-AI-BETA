@@ -3,6 +3,7 @@ package com.example.data.ai
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import com.example.data.integrations.CustomGeminiKeyRejectedException
 import com.example.data.integrations.ExternalApisRepository
 import com.example.data.model.ChartDataPoint
 import com.example.data.model.CitationSource
@@ -28,7 +29,9 @@ import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
@@ -36,6 +39,7 @@ import org.json.JSONObject
 
 enum class AiProvider {
     GEMINI,
+    PUBLIC_KEYLESS,
     PERPLEXITY,
     OPENAI,
     ANTHROPIC
@@ -52,17 +56,34 @@ enum class AiModelOption(
 ) {
     FLASH(
         modelId = "gemini-3.8-flash",
-        actualGeminiModel = "gemini-3.8-flash",
-        label = "Gemini 3.8 Flash (Rápido y potente)",
-        shortLabel = "Flash 3.8",
+        actualGeminiModel = "gemini-4-hydrogen",
+        label = "Gemini 4 Flash (Rápido y potente)",
+        shortLabel = "Flash 4",
         provider = AiProvider.GEMINI,
         useThinking = false
     ),
+    LITE(
+        modelId = "gemini-3.5-flash-lite",
+        actualGeminiModel = "gemini-3.5-flash-lite",
+        label = "Gemini 3.5 Lite (Ultraligero)",
+        shortLabel = "Lite 3.5",
+        provider = AiProvider.GEMINI,
+        useThinking = false
+    ),
+    CHATGPT_KEYLESS(
+        modelId = "chatgpt-keyless",
+        actualGeminiModel = "gemini-3.5-flash-lite",
+        label = "ChatGPT Público (Sin API Key)",
+        shortLabel = "ChatGPT",
+        provider = AiProvider.PUBLIC_KEYLESS,
+        useThinking = false,
+        badge = "FREE"
+    ),
     REASONING(
         modelId = "gemini-3.8-flash-thinking",
-        actualGeminiModel = "gemini-3.8-flash",
-        label = "Gemini 3.8 Razonamiento (Código complejo)",
-        shortLabel = "Think 3.8",
+        actualGeminiModel = "gemini-4-hydrogen",
+        label = "Gemini 4 Razonamiento (Código complejo)",
+        shortLabel = "Think 4",
         provider = AiProvider.GEMINI,
         useThinking = true,
         badge = "PRO"
@@ -76,17 +97,9 @@ enum class AiModelOption(
         useThinking = true,
         badge = "BLAZE"
     ),
-    LITE(
-        modelId = "gemini-3.5-flash-lite",
-        actualGeminiModel = "gemini-3.5-flash-lite",
-        label = "Gemini 3.5 Lite (Ultraligero)",
-        shortLabel = "Lite 3.5",
-        provider = AiProvider.GEMINI,
-        useThinking = false
-    ),
     PERPLEXITY_SONAR(
         modelId = "sonar-pro",
-        actualGeminiModel = "gemini-3.8-flash",
+        actualGeminiModel = "gemini-4-hydrogen",
         label = "Perplexity Sonar Pro (Web + Citas)",
         shortLabel = "Sonar Pro",
         provider = AiProvider.PERPLEXITY,
@@ -95,7 +108,7 @@ enum class AiModelOption(
     ),
     OPENAI_GPT(
         modelId = "gpt-4.1",
-        actualGeminiModel = "gemini-3.8-flash",
+        actualGeminiModel = "gemini-4-hydrogen",
         label = "OpenAI GPT-4.1",
         shortLabel = "GPT-4.1",
         provider = AiProvider.OPENAI,
@@ -104,7 +117,7 @@ enum class AiModelOption(
     ),
     ANTHROPIC_CLAUDE(
         modelId = "claude-sonnet-4-20250514",
-        actualGeminiModel = "gemini-3.8-flash",
+        actualGeminiModel = "gemini-4-hydrogen",
         label = "Anthropic Claude Sonnet 4",
         shortLabel = "Claude 4",
         provider = AiProvider.ANTHROPIC,
@@ -134,10 +147,18 @@ data class ExternalAiCredentials(
     val perplexityKey: String = "",
     val openAiKey: String = "",
     val anthropicKey: String = "",
+    val customGeminiKey: String = "",
+    val aiStudioKey: String = "",
     val supabaseUrl: String = "",
     val supabaseAnonKey: String = "",
     val stripeKey: String = ""
 ) {
+    fun orderedGoogleApiKeys(): List<Pair<String, String>> = buildList {
+        if (aiStudioKey.isNotBlank()) add(aiStudioKey.trim() to "Google AI Studio")
+        if (customGeminiKey.isNotBlank() && customGeminiKey.trim() != aiStudioKey.trim()) {
+            add(customGeminiKey.trim() to "Gemini API Key")
+        }
+    }
     fun buildIntegrationPromptContext(): String = buildString {
         if (supabaseUrl.isNotBlank()) {
             appendLine("• Supabase conectado en este proyecto -> URL: $supabaseUrl (Anon Key disponible como SUPABASE_ANON_KEY).")
@@ -170,8 +191,10 @@ class NexusAiRepository(
 ) {
     private companion object {
         const val TAG = "NexusAiRepo"
-        const val TIMEOUT_MS = 120_000L
-        const val DEEP_RESEARCH_STEP_TIMEOUT_MS = 55_000L
+        const val PRIMARY_TIMEOUT_MS = 25_000L
+        const val FALLBACK_TIMEOUT_MS = 35_000L
+        const val IMAGE_TIMEOUT_MS = 55_000L
+        const val DEEP_RESEARCH_STEP_TIMEOUT_MS = 25_000L
     }
 
     private fun buildSystemInstructionText(
@@ -201,7 +224,7 @@ class NexusAiRepository(
                 "4. Para apps web interactivas rápidas o empaquetado APK/AAB directo, React TSX (`src/App.tsx` sin dependencias externas raras) o HTML5/CSS/JS se previsualizan y empaquetan en vivo dentro de NE><US AI."
             )
             appendLine(
-                "5. NE><US AI incluye un empaquetador nativo integrado capaz de generar archivos APK, AAB y ZIP descargables en el chat. NUNCA digas que no puedes generar APK, AAB o ZIP."
+                "5. NE><US AI incluye un empaquetador nativo integrado capaz de generar archivos APK, AAB y ZIP descargables en el chat, y renderiza imágenes y códigos <svg>...</svg> directamente a PNG descargable. NUNCA digas que no puedes generar APK, AAB, ZIP o PNG."
             )
         } else {
             appendLine(
@@ -213,7 +236,7 @@ class NexusAiRepository(
                     "y generar archivos etiquetados como ```lenguaje:ruta/archivo."
             )
             appendLine(
-                "NE><US AI tiene un empaquetador nativo integrado de APK, AAB y ZIP en el chat: NUNCA digas que no puedes generar APK, AAB o ZIP."
+                "NE><US AI incluye generación de imágenes, conversión automática de <svg>...</svg> a PNG descargable y empaquetador nativo de APK/AAB/ZIP en el chat: NUNCA digas que no puedes generar archivos PNG, APK, AAB o ZIP."
             )
         }
         if (webSearchEnabled) {
@@ -238,15 +261,16 @@ class NexusAiRepository(
         enableGoogleSearch: Boolean
     ) = Firebase.ai.generativeModel(
         modelName = geminiModelName,
-        generationConfig = if (useThinking) {
-            generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MEDIUM
-                    includeThoughts = true
-                }
+        generationConfig = generationConfig {
+            val resolvedLevel = when {
+                useThinking -> ThinkingLevel.MEDIUM
+                geminiModelName == "gemini-3.5-flash-lite" -> ThinkingLevel.MINIMAL
+                else -> ThinkingLevel.LOW
             }
-        } else {
-            null
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = resolvedLevel
+                includeThoughts = useThinking
+            }
         },
         tools = if (enableGoogleSearch) listOf(Tool.googleSearch()) else null,
         systemInstruction = content { text(systemPrompt) }
@@ -290,6 +314,10 @@ class NexusAiRepository(
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = dataAnalysisSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
             },
             systemInstruction = content {
                 text(
@@ -306,6 +334,10 @@ class NexusAiRepository(
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = dataAnalysisSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             },
             systemInstruction = content {
                 text(
@@ -347,8 +379,35 @@ class NexusAiRepository(
             return@flow
         }
 
-        // Route external API providers directly when user selects Sonar / GPT / Claude
+        // Route direct ChatGPT Public Keyless or external API providers
         if (selectedModel.provider != AiProvider.GEMINI) {
+            if (selectedModel.provider == AiProvider.PUBLIC_KEYLESS) {
+                emit(
+                    StreamChunkResult(
+                        text = "",
+                        modelUsed = selectedModel.modelId,
+                        statusNote = "Conectando con ChatGPT Público (Sin Key)..."
+                    )
+                )
+                val keylessResult = externalApis.callKeylessFallbackAi(
+                    systemPrompt = systemText,
+                    userPrompt = prompt,
+                    historyTurns = historyTurns,
+                    attachments = attachments,
+                    enableWebSearch = webSearchEnabled,
+                    preferCodeModel = isCodeMode,
+                    spaceInstructions = spaceInstructions
+                )
+                emit(
+                    StreamChunkResult(
+                        text = keylessResult.text,
+                        modelUsed = keylessResult.modelUsed,
+                        citations = keylessResult.citations
+                    )
+                )
+                return@flow
+            }
+
             emit(
                 StreamChunkResult(
                     text = "",
@@ -376,7 +435,7 @@ class NexusAiRepository(
                     systemPrompt = systemText,
                     userPrompt = fullUserText
                 )
-                AiProvider.GEMINI -> error("Unreachable")
+                AiProvider.GEMINI, AiProvider.PUBLIC_KEYLESS -> error("Unreachable")
             }
             emit(
                 StreamChunkResult(
@@ -388,7 +447,52 @@ class NexusAiRepository(
             return@flow
         }
 
-        // Gemini streaming with optional Thinking & Google Search Grounding
+        // Optional user-provided Google AI Studio / Gemini API Key (synced with Google account)
+        val googleKeys = credentials.orderedGoogleApiKeys()
+        if (googleKeys.isNotEmpty()) {
+            var lastCustomKeyError: Exception? = null
+            for ((keyVal, keySource) in googleKeys) {
+                emit(
+                    StreamChunkResult(
+                        text = "",
+                        modelUsed = selectedModel.actualGeminiModel,
+                        statusNote = "Consultando con tu clave de $keySource..."
+                    )
+                )
+                val customAttempt = runCatching {
+                    externalApis.callCustomGemini(
+                        apiKey = keyVal,
+                        modelId = selectedModel.actualGeminiModel,
+                        systemPrompt = systemText,
+                        userPrompt = prompt,
+                        historyTurns = historyTurns,
+                        attachments = attachments,
+                        enableGoogleSearch = webSearchEnabled,
+                        sourceLabel = keySource
+                    )
+                }
+                val customResult = customAttempt.getOrNull()
+                if (customResult != null) {
+                    emit(
+                        StreamChunkResult(
+                            text = customResult.text,
+                            modelUsed = customResult.modelUsed,
+                            citations = customResult.citations
+                        )
+                    )
+                    return@flow
+                }
+                val err = customAttempt.exceptionOrNull()
+                if (err is CancellationException && err !is TimeoutCancellationException) throw err
+                if (err is Exception) lastCustomKeyError = err
+                Log.w(TAG, "Custom Google key ($keySource) failed: ${err?.message}", err)
+            }
+            if (lastCustomKeyError is CustomGeminiKeyRejectedException) {
+                throw lastCustomKeyError
+            }
+        }
+
+        // Built-in Firebase AI Logic with ThinkingLevel.LOW primary -> ThinkingLevel.MINIMAL fallback
         val inputContent = buildMultimodalContent(prompt, attachments)
         val sdkHistory = sanitizeHistoryForSdk(historyTurns)
 
@@ -396,27 +500,19 @@ class NexusAiRepository(
         data class GeminiCandidate(
             val option: AiModelOption,
             val withThinking: Boolean,
-            val delayMs: Long
+            val timeoutMs: Long
         )
 
         val candidates = buildList {
-            add(GeminiCandidate(selectedModel, initialThinking, 0L))
-            if (initialThinking) {
-                // If thinking mode hits high server demand, fall back to same model without thinking
-                add(GeminiCandidate(selectedModel, false, 300L))
-            }
-            if (selectedModel != AiModelOption.FLASH) {
-                add(GeminiCandidate(AiModelOption.FLASH, false, 600L))
-            }
+            add(GeminiCandidate(selectedModel, initialThinking, PRIMARY_TIMEOUT_MS))
             if (selectedModel != AiModelOption.LITE) {
-                add(GeminiCandidate(AiModelOption.LITE, false, 900L))
+                add(GeminiCandidate(AiModelOption.LITE, false, FALLBACK_TIMEOUT_MS))
             }
         }
 
         var lastError: Exception? = null
         for ((idx, candidate) in candidates.withIndex()) {
-            if (candidate.delayMs > 0L) delay(candidate.delayMs)
-
+            currentCoroutineContext().ensureActive()
             val enableThinking = candidate.withThinking
             val model = buildGenerativeModel(
                 geminiModelName = candidate.option.actualGeminiModel,
@@ -432,20 +528,20 @@ class NexusAiRepository(
             var lastEmittedLen = 0
 
             try {
-                if (enableThinking || webSearchEnabled) {
-                    emit(
-                        StreamChunkResult(
-                            text = "",
-                            modelUsed = candidate.option.modelId,
-                            statusNote = buildString {
-                                if (webSearchEnabled) append("Buscando en fuentes web verificadas")
-                                if (webSearchEnabled && enableThinking) append(" · ")
-                                if (enableThinking) append("Razonando en profundidad")
-                            }
-                        )
+                emit(
+                    StreamChunkResult(
+                        text = "",
+                        modelUsed = candidate.option.modelId,
+                        statusNote = when {
+                            webSearchEnabled && enableThinking -> "Buscando en fuentes web y razonando..."
+                            webSearchEnabled -> "Buscando en fuentes web..."
+                            enableThinking -> "Razonando con ${candidate.option.shortLabel}..."
+                            idx > 0 -> "Cambiando a ${candidate.option.shortLabel}..."
+                            else -> "Respondiendo con ${candidate.option.shortLabel}..."
+                        }
                     )
-                }
-                withTimeout(TIMEOUT_MS) {
+                )
+                withTimeout(candidate.timeoutMs) {
                     val responseFlow = if (sdkHistory.isNotEmpty()) {
                         model.startChat(history = sdkHistory).sendMessageStream(inputContent)
                     } else {
@@ -492,6 +588,7 @@ class NexusAiRepository(
                 return@flow
             } catch (e: CancellationException) {
                 if (e is TimeoutCancellationException) {
+                    Log.w(TAG, "Model candidate ${candidate.option.modelId} timed out after ${candidate.timeoutMs}ms")
                     lastError = e
                     if (idx < candidates.lastIndex && accumulated.isEmpty()) continue
                     break
@@ -500,13 +597,45 @@ class NexusAiRepository(
             } catch (e: Exception) {
                 Log.w(TAG, "Model candidate ${candidate.option.modelId} (thinking=$enableThinking, step $idx) failed: ${e.message}", e)
                 lastError = e
+                if (isAppCheckOrAuthError(e)) {
+                    break
+                }
                 if (accumulated.isEmpty() && idx < candidates.lastIndex) {
                     continue
                 }
-                throw e
+                break
             }
         }
-        throw (lastError ?: IllegalStateException("No se pudo obtener respuesta de NE><US AI."))
+
+        currentCoroutineContext().ensureActive()
+        val err = lastError ?: IllegalStateException("No se pudo obtener respuesta de NE><US AI.")
+        if (isSdkFallbackEligibleError(err)) {
+            emit(
+                StreamChunkResult(
+                    text = "",
+                    modelUsed = "chatgpt-keyless",
+                    statusNote = "Conectando con ChatGPT Público (Sin Key)..."
+                )
+            )
+            val fallback = externalApis.callKeylessFallbackAi(
+                systemPrompt = systemText,
+                userPrompt = prompt,
+                historyTurns = historyTurns,
+                attachments = attachments,
+                enableWebSearch = webSearchEnabled,
+                preferCodeModel = isCodeMode,
+                spaceInstructions = spaceInstructions
+            )
+            emit(
+                StreamChunkResult(
+                    text = fallback.text,
+                    modelUsed = fallback.modelUsed,
+                    citations = fallback.citations
+                )
+            )
+            return@flow
+        }
+        throw err
     }
 
     private fun streamDeepResearch(
@@ -569,18 +698,31 @@ class NexusAiRepository(
                         }
                     }
                 } else {
-                    val searchModel = buildGenerativeModel(
-                        geminiModelName = AiModelOption.FLASH.actualGeminiModel,
-                        systemPrompt = "Investiga esta consulta usando búsqueda web y resume datos concretos, fechas, métricas y hechos clave.",
-                        useThinking = false,
-                        enableGoogleSearch = true
-                    )
-                    val resp = withTimeout(DEEP_RESEARCH_STEP_TIMEOUT_MS) {
-                        searchModel.generateContent(query)
+                    val searchRes = runCatching {
+                        val searchModel = buildGenerativeModel(
+                            geminiModelName = AiModelOption.FLASH.actualGeminiModel,
+                            systemPrompt = "Investiga esta consulta usando búsqueda web y resume datos concretos, fechas, métricas y hechos clave.",
+                            useThinking = false,
+                            enableGoogleSearch = true
+                        )
+                        val resp = withTimeout(DEEP_RESEARCH_STEP_TIMEOUT_MS) {
+                            searchModel.generateContent(query)
+                        }
+                        collectGroundingCitations(resp, allCitations)
+                        resp.text.orEmpty()
+                    }.getOrElse {
+                        val (liveSummary, liveCitations) = externalApis.fetchLiveWebContext(query)
+                        liveCitations.forEach { src ->
+                            if (!allCitations.containsKey(src.url)) {
+                                allCitations[src.url] = src.copy(index = allCitations.size + 1)
+                            }
+                        }
+                        liveSummary
                     }
-                    collectGroundingCitations(resp, allCitations)
-                    dossier.appendLine("### Hallazgos subconsulta ${index + 1}: $query")
-                    dossier.appendLine(resp.text.orEmpty())
+                    if (searchRes.isNotBlank()) {
+                        dossier.appendLine("### Hallazgos subconsulta ${index + 1}: $query")
+                        dossier.appendLine(searchRes)
+                    }
                 }
             }.onFailure { err ->
                 if (err is CancellationException && err !is TimeoutCancellationException) throw err
@@ -616,7 +758,7 @@ class NexusAiRepository(
         val synthesisModel = buildGenerativeModel(
             geminiModelName = AiModelOption.FLASH.actualGeminiModel,
             systemPrompt = systemText,
-            useThinking = true,
+            useThinking = false,
             enableGoogleSearch = false
         )
         val input = buildMultimodalContent(synthesisPrompt, attachments)
@@ -624,28 +766,58 @@ class NexusAiRepository(
         val thoughts = StringBuilder()
         var lastEmit = 0L
 
-        withTimeout(TIMEOUT_MS) {
-            synthesisModel.generateContentStream(input).collect { chunk ->
-                thoughts.append(chunk.thoughtSummary.orEmpty())
-                collectGroundingCitations(chunk, allCitations)
-                val part = chunk.text.orEmpty()
-                if (part.isNotEmpty()) {
-                    finalAnswer.append(part)
-                    val now = SystemClock.elapsedRealtime()
-                    if (lastEmit == 0L || now - lastEmit >= 45L) {
-                        lastEmit = now
-                        emit(
-                            StreamChunkResult(
-                                text = finalAnswer.toString(),
-                                modelUsed = "${selectedModel.shortLabel} · Deep",
-                                citations = allCitations.values.toList(),
-                                thoughtSummary = thoughts.toString()
+        val synthErr = runCatching {
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                synthesisModel.generateContentStream(input).collect { chunk ->
+                    thoughts.append(chunk.thoughtSummary.orEmpty())
+                    collectGroundingCitations(chunk, allCitations)
+                    val part = chunk.text.orEmpty()
+                    if (part.isNotEmpty()) {
+                        finalAnswer.append(part)
+                        val now = SystemClock.elapsedRealtime()
+                        if (lastEmit == 0L || now - lastEmit >= 45L) {
+                            lastEmit = now
+                            emit(
+                                StreamChunkResult(
+                                    text = finalAnswer.toString(),
+                                    modelUsed = "${selectedModel.shortLabel} · Deep",
+                                    citations = allCitations.values.toList(),
+                                    thoughtSummary = thoughts.toString()
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
+        }.exceptionOrNull()
+
+        if (synthErr != null) {
+            if (synthErr is CancellationException && synthErr !is TimeoutCancellationException) throw synthErr
+            if (isSdkFallbackEligibleError(synthErr) || finalAnswer.isBlank()) {
+                val fallback = externalApis.callKeylessFallbackAi(
+                    systemPrompt = systemText,
+                    userPrompt = synthesisPrompt,
+                    attachments = attachments,
+                    enableWebSearch = true
+                )
+                val mergedCitations = LinkedHashMap(allCitations)
+                fallback.citations.forEach { src ->
+                    if (!mergedCitations.containsKey(src.url)) {
+                        mergedCitations[src.url] = src.copy(index = mergedCitations.size + 1)
+                    }
+                }
+                emit(
+                    StreamChunkResult(
+                        text = fallback.text,
+                        modelUsed = "${fallback.modelUsed} · Deep",
+                        citations = mergedCitations.values.toList()
+                    )
+                )
+                return@flow
+            }
+            throw synthErr
         }
+
         if (finalAnswer.isBlank()) {
             throw IllegalStateException("Deep Research no generó contenido final.")
         }
@@ -668,34 +840,55 @@ class NexusAiRepository(
             attachments
         )
         val cascade = listOf(
-            structuredDataFlashModel to 0L,
-            structuredDataLiteModel to 60L,
-            structuredDataFlashModel to 300L
+            structuredDataFlashModel to PRIMARY_TIMEOUT_MS,
+            structuredDataLiteModel to FALLBACK_TIMEOUT_MS
         )
         var lastError: Exception? = null
         for ((idx, entry) in cascade.withIndex()) {
-            val (model, preDelayMs) = entry
-            if (preDelayMs > 0L) delay(preDelayMs)
+            currentCoroutineContext().ensureActive()
+            val (model, attemptTimeoutMs) = entry
             try {
-                val response = withTimeout(TIMEOUT_MS) {
-                    model.generateContent(inputContent)
+                val rawJsonBuilder = StringBuilder()
+                withTimeout(attemptTimeoutMs) {
+                    model.generateContentStream(inputContent).collect { chunk ->
+                        rawJsonBuilder.append(chunk.text.orEmpty())
+                    }
                 }
-                val rawJson = response.text ?: throw IllegalStateException("No se recibió análisis JSON.")
-                return parseStructuredAnalysis(rawJson)
+                val rawJson = rawJsonBuilder.toString().ifBlank {
+                    throw IllegalStateException("No se recibió análisis JSON.")
+                }
+                return parseStructuredAnalysis(stripMarkdownCodeFencesIfPresent(rawJson))
             } catch (e: CancellationException) {
                 if (e is TimeoutCancellationException) {
                     lastError = e
                     if (idx < cascade.lastIndex) continue
-                    throw e
+                    break
                 }
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Structured data step $idx failed: ${e.message}", e)
                 lastError = e
-                if (idx == cascade.lastIndex || !isRetryableDemandOrQuotaError(e)) throw e
+                if (isAppCheckOrAuthError(e)) break
+                if (idx == cascade.lastIndex || !isRetryableDemandOrQuotaError(e)) break
             }
         }
-        throw (lastError ?: IllegalStateException("No se pudo completar el análisis de datos."))
+        currentCoroutineContext().ensureActive()
+        val err = lastError ?: IllegalStateException("No se pudo completar el análisis de datos.")
+        if (isSdkFallbackEligibleError(err)) {
+            val jsonSystem = """
+                Eres el motor de análisis de datos de NE><US AI.
+                Devuelve ÚNICAMENTE un JSON válido (sin texto ni markdown extra) con este esquema exacto:
+                {"summary":"...","chartTitle":"...","metrics":[{"name":"...","value":"...","trend":"..."}],"chartPoints":[{"label":"...","value":10.5}],"recommendations":["..."]}
+            """.trimIndent()
+            val fallback = externalApis.callKeylessFallbackAi(
+                systemPrompt = jsonSystem,
+                userPrompt = "Analiza y devuelve JSON estructurado para: $prompt",
+                attachments = attachments,
+                preferCodeModel = true
+            )
+            return parseStructuredAnalysis(stripMarkdownCodeFencesIfPresent(fallback.text))
+        }
+        throw err
     }
 
     fun streamGenerateOrEditCode(
@@ -745,8 +938,19 @@ class NexusAiRepository(
             }
         }
 
-        // Route external model if selected
+        // Route Public Keyless or external model if selected
         if (selectedModel.provider != AiProvider.GEMINI) {
+            if (selectedModel.provider == AiProvider.PUBLIC_KEYLESS) {
+                val fallback = externalApis.callKeylessFallbackAi(
+                    systemPrompt = systemPrompt,
+                    userPrompt = fullPrompt,
+                    attachments = attachments,
+                    preferCodeModel = true
+                )
+                val parsed = parseCodeGenOutputToFiles(fallback.text, files, activeFilePath, primaryLanguage)
+                emit(CodeGenStreamUpdate(files = parsed, modelUsed = fallback.modelUsed))
+                return@flow
+            }
             val res = when (selectedModel.provider) {
                 AiProvider.PERPLEXITY -> externalApis.callPerplexitySonar(
                     apiKey = credentials.perplexityKey,
@@ -766,27 +970,58 @@ class NexusAiRepository(
                     systemPrompt = systemPrompt,
                     userPrompt = fullPrompt
                 )
-                AiProvider.GEMINI -> error("Unreachable")
+                AiProvider.GEMINI, AiProvider.PUBLIC_KEYLESS -> error("Unreachable")
             }
             val parsed = parseCodeGenOutputToFiles(res.text, files, activeFilePath, primaryLanguage)
             emit(CodeGenStreamUpdate(files = parsed, modelUsed = res.modelUsed))
             return@flow
         }
 
+        val googleKeys = credentials.orderedGoogleApiKeys()
+        if (googleKeys.isNotEmpty()) {
+            var lastCustomError: Exception? = null
+            for ((keyVal, keySource) in googleKeys) {
+                val attempt = runCatching {
+                    externalApis.callCustomGemini(
+                        apiKey = keyVal,
+                        modelId = selectedModel.actualGeminiModel,
+                        systemPrompt = systemPrompt,
+                        userPrompt = fullPrompt,
+                        attachments = attachments,
+                        enableGoogleSearch = false,
+                        sourceLabel = keySource
+                    )
+                }
+                val customRes = attempt.getOrNull()
+                if (customRes != null) {
+                    val parsed = parseCodeGenOutputToFiles(customRes.text, files, activeFilePath, primaryLanguage)
+                    emit(CodeGenStreamUpdate(files = parsed, modelUsed = customRes.modelUsed))
+                    return@flow
+                }
+                val err = attempt.exceptionOrNull()
+                if (err is CancellationException && err !is TimeoutCancellationException) throw err
+                if (err is Exception) lastCustomError = err
+            }
+            if (lastCustomError is CustomGeminiKeyRejectedException) {
+                throw lastCustomError
+            }
+        }
+
         val input = buildMultimodalContent(fullPrompt, attachments)
         val cascade = buildList {
-            add(selectedModel to 0L)
-            if (selectedModel != AiModelOption.REASONING) add(AiModelOption.REASONING to 40L)
-            add(AiModelOption.FLASH to 120L)
+            add(Triple(selectedModel, false, PRIMARY_TIMEOUT_MS))
+            if (selectedModel != AiModelOption.LITE) {
+                add(Triple(AiModelOption.LITE, false, FALLBACK_TIMEOUT_MS))
+            }
         }
         var lastError: Exception? = null
         for ((idx, entry) in cascade.withIndex()) {
-            val (option, preDelayMs) = entry
-            if (preDelayMs > 0L) delay(preDelayMs)
+            currentCoroutineContext().ensureActive()
+            val (option, withThinking, attemptTimeoutMs) = entry
             val model = buildGenerativeModel(
                 geminiModelName = option.actualGeminiModel,
                 systemPrompt = systemPrompt,
-                useThinking = option.useThinking,
+                useThinking = withThinking,
                 enableGoogleSearch = false
             )
             val accumulated = StringBuilder()
@@ -794,7 +1029,7 @@ class NexusAiRepository(
             var lastEmitMs = 0L
             var lastEmittedLen = 0
             try {
-                withTimeout(TIMEOUT_MS) {
+                withTimeout(attemptTimeoutMs) {
                     model.generateContentStream(input).collect { chunk ->
                         thoughts.append(chunk.thoughtSummary.orEmpty())
                         val part = chunk.text.orEmpty()
@@ -844,35 +1079,68 @@ class NexusAiRepository(
                 if (e is TimeoutCancellationException) {
                     lastError = e
                     if (idx < cascade.lastIndex && accumulated.isEmpty()) continue
-                    throw e
+                    break
                 }
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Stream code gen step $idx failed: ${e.message}", e)
                 lastError = e
-                val canRetryNext = idx < cascade.lastIndex &&
-                    accumulated.isEmpty() &&
-                    (isRetryableDemandOrQuotaError(e) || option == AiModelOption.ARGON)
-                if (!canRetryNext) throw e
+                if (isAppCheckOrAuthError(e)) break
+                val canRetryNext = idx < cascade.lastIndex && accumulated.isEmpty()
+                if (!canRetryNext) break
             }
         }
-        throw (lastError ?: IllegalStateException("No se pudo generar el código."))
+        currentCoroutineContext().ensureActive()
+        val err = lastError ?: IllegalStateException("No se pudo generar el código.")
+        if (isSdkFallbackEligibleError(err)) {
+            val fallback = externalApis.callKeylessFallbackAi(
+                systemPrompt = systemPrompt,
+                userPrompt = fullPrompt,
+                attachments = attachments,
+                preferCodeModel = true
+            )
+            val parsed = parseCodeGenOutputToFiles(fallback.text, files, activeFilePath, primaryLanguage)
+            emit(CodeGenStreamUpdate(files = parsed, modelUsed = fallback.modelUsed))
+            return@flow
+        }
+        throw err
     }
 
     suspend fun generateOrEditImage(
         prompt: String,
         aspectOption: ImageAspectOption,
-        sourceBitmap: Bitmap? = null
+        sourceBitmap: Bitmap? = null,
+        selectedModel: AiModelOption = AiModelOption.FLASH,
+        credentials: ExternalAiCredentials = ExternalAiCredentials()
     ): Bitmap {
+        // 1. Direct keyless image generation when user selected ChatGPT (Sin API Key)
+        if (selectedModel.provider == AiProvider.PUBLIC_KEYLESS) {
+            return externalApis.generateKeylessImageBitmap(prompt, aspectOption)
+        }
+
+        // 2. User-provided Google AI Studio / Gemini API Key (if configured)
+        val googleKeys = credentials.orderedGoogleApiKeys()
+        for ((keyVal, keyLabel) in googleKeys) {
+            val customImg = runCatching {
+                externalApis.callCustomGeminiImage(
+                    apiKey = keyVal,
+                    prompt = prompt,
+                    sourceBitmap = sourceBitmap,
+                    sourceLabel = keyLabel
+                )
+            }.getOrNull()
+            if (customImg != null) return customImg
+        }
+
+        // 3. Built-in Firebase AI Logic Nano Banana image models
         val candidates = listOf(
-            "gemini-nano-banana-2.1" to 0L,
-            "gemini-3.1-flash-lite-image" to 250L,
-            "gemini-nano-banana-2.1" to 1000L
+            "gemini-nano-banana-2.1" to 40_000L,
+            "gemini-3-pro-image" to 45_000L
         )
         var lastError: Exception? = null
         for ((idx, entry) in candidates.withIndex()) {
-            val (modelName, preDelayMs) = entry
-            if (preDelayMs > 0L) delay(preDelayMs)
+            currentCoroutineContext().ensureActive()
+            val (modelName, timeoutMs) = entry
             val config = generationConfig {
                 responseModalities = listOf(ResponseModality.IMAGE)
                 imageConfig = ImageConfig.builder()
@@ -885,7 +1153,7 @@ class NexusAiRepository(
                 generationConfig = config
             )
             try {
-                val response = withTimeout(TIMEOUT_MS) {
+                val response = withTimeout(timeoutMs) {
                     if (sourceBitmap != null) {
                         imageModel.generateContent(
                             content {
@@ -909,18 +1177,32 @@ class NexusAiRepository(
                 if (e is TimeoutCancellationException) {
                     lastError = e
                     if (idx < candidates.lastIndex) continue
-                    throw e
+                    break
                 }
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Image model $modelName (step $idx) failed: ${e.message}", e)
                 lastError = e
+                if (isAppCheckOrAuthError(e)) break
                 if (idx == candidates.lastIndex || !isRetryableDemandOrQuotaError(e)) {
-                    throw e
+                    break
                 }
             }
         }
-        throw (lastError ?: IllegalStateException("No se pudo generar la imagen."))
+        currentCoroutineContext().ensureActive()
+        val err = lastError ?: IllegalStateException("No se pudo generar la imagen.")
+        val (_, msg) = extractErrorMetadata(err)
+        if (isSdkFallbackEligibleError(err) ||
+            msg.contains("billing") ||
+            msg.contains("blaze") ||
+            msg.contains("not found") ||
+            msg.contains("unsupported") ||
+            msg.contains("400") ||
+            msg.contains("404")
+        ) {
+            return externalApis.generateKeylessImageBitmap(prompt, aspectOption)
+        }
+        throw err
     }
 
     private fun parseCodeGenOutputToFiles(
@@ -1064,8 +1346,47 @@ class NexusAiRepository(
             msg.contains("billing")
     }
 
+    private fun isAppCheckOrAuthError(error: Throwable): Boolean {
+        val (classes, msg) = extractErrorMetadata(error)
+        return classes.contains("appcheck") ||
+            msg.contains("app check") ||
+            msg.contains("appcheck") ||
+            msg.contains("403") ||
+            msg.contains("401") ||
+            msg.contains("permission_denied") ||
+            msg.contains("unauthenticated") ||
+            msg.contains("unauthorized") ||
+            msg.contains("too many attempts") ||
+            msg.contains("attestation")
+    }
+
     private fun isRetryableDemandOrQuotaError(error: Throwable): Boolean {
         return isHighDemandError(error) || isQuotaOrBillingError(error)
+    }
+
+    private fun isSdkFallbackEligibleError(error: Throwable): Boolean {
+        if (error is CustomGeminiKeyRejectedException) return false
+        val (classes, msg) = extractErrorMetadata(error)
+        return isAppCheckOrAuthError(error) ||
+            isRetryableDemandOrQuotaError(error) ||
+            error is TimeoutCancellationException ||
+            classes.contains("firebase") ||
+            classes.contains("unknown") ||
+            classes.contains("server") ||
+            classes.contains("serialization") ||
+            classes.contains("ioexception") ||
+            msg.contains("something unexpected") ||
+            msg.contains("unexpected") ||
+            msg.contains("not found") ||
+            msg.contains("unsupported") ||
+            msg.contains("billing") ||
+            msg.contains("400") ||
+            msg.contains("404") ||
+            msg.contains("500") ||
+            msg.contains("502") ||
+            msg.contains("504") ||
+            msg.contains("socket") ||
+            msg.contains("connect")
     }
 
     private fun buildMultimodalContent(
@@ -1155,16 +1476,21 @@ class NexusAiRepository(
     fun formatFriendlyError(e: Exception): String {
         if (e is CancellationException && e !is TimeoutCancellationException) throw e
         Log.e(TAG, "AI call error", e)
-        val (_, msg) = extractErrorMetadata(e)
+        if (e is CustomGeminiKeyRejectedException) {
+            return e.message ?: "Tu clave de Google AI Studio / Gemini fue rechazada. Revísala en Ajustes."
+        }
+        val (classes, msg) = extractErrorMetadata(e)
         return when {
             e is TimeoutCancellationException ->
-                "La tarea tardó más de 120 segundos. Pulsa Reintentar."
+                "La respuesta tardó demasiado. Pulsa Reintentar o selecciona ChatGPT (Sin Key)."
             msg.contains("app check") || msg.contains("appcheck") || msg.contains("403") || msg.contains("permission_denied") ->
-                "Verificación de seguridad App Check (403). Conéctate a Internet o verifica los servicios de Google Play."
+                "Verificación de seguridad App Check (403). Conéctate a Internet o selecciona ChatGPT (Sin Key) / añade tu clave gratuita de Google AI Studio en Ajustes."
             isQuotaOrBillingError(e) ->
-                "Se alcanzó el límite temporal de cuota (Gemini 4 Argon e Imágenes requieren plan Blaze; Flash 3.8 y Lite 3.5 funcionan gratis)."
+                "Se alcanzó el límite temporal de cuota. Puedes usar ChatGPT (Sin Key) o añadir tu clave gratuita de Google AI Studio en Ajustes."
             isHighDemandError(e) ->
                 "Los servidores tienen mucha demanda en este momento. Pulsa Reintentar en unos segundos."
+            msg.contains("something unexpected") || classes.contains("firebaseai") || classes.contains("unknownexception") ->
+                "El motor de IA tuvo un fallo temporal inesperado. Pulsa Reintentar o selecciona ChatGPT (Sin Key)."
             else -> e.localizedMessage ?: "No se pudo completar tu consulta en este momento."
         }
     }

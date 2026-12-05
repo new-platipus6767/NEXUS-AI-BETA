@@ -20,7 +20,8 @@ data class ProcessedAttachment(
     val sizeBytes: Long,
     val textContent: String? = null,
     val bitmap: Bitmap? = null,
-    val inlineBytes: ByteArray? = null
+    val inlineBytes: ByteArray? = null,
+    val svgSource: String? = null
 ) {
     val isImage: Boolean get() = bitmap != null || mimeType.startsWith("image/")
     val isTextLike: Boolean get() = textContent != null
@@ -45,6 +46,18 @@ object AttachmentProcessor {
             if (!file.exists()) return@withContext null
             val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
             val lower = file.name.lowercase()
+            if (mimeType.startsWith("image/") || isImageExtension(lower)) {
+                val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                if (bmp != null) {
+                    return@withContext ProcessedAttachment(
+                        id = "local_${System.currentTimeMillis()}",
+                        displayName = file.name,
+                        mimeType = mimeType,
+                        sizeBytes = file.length(),
+                        bitmap = scaleBitmapIfNeeded(bmp)
+                    )
+                }
+            }
             if (isArchiveExtension(lower)) {
                 val summary = inspectZipArchiveBytes(file.name, bytes)
                 return@withContext ProcessedAttachment(
@@ -75,7 +88,7 @@ object AttachmentProcessor {
         )
     }
 
-    private fun processSingleUri(context: Context, uri: Uri, index: Int): ProcessedAttachment? {
+    private suspend fun processSingleUri(context: Context, uri: Uri, index: Int): ProcessedAttachment? {
         val resolver = context.contentResolver
         var displayName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "archivo_${index + 1}"
@@ -98,6 +111,35 @@ object AttachmentProcessor {
             !rawMime.isNullOrBlank() && rawMime != "application/octet-stream" -> rawMime
             isImageExtension(lowerName) -> inferImageMime(lowerName)
             else -> rawMime ?: "application/octet-stream"
+        }
+
+        val isSvg = mimeType == "image/svg+xml" || lowerName.endsWith(".svg")
+        if (isSvg) {
+            val svgBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+            if (svgBytes != null) {
+                val svgText = svgBytes.toString(Charsets.UTF_8)
+                val rasterBitmap = SvgRasterConverter.rasterizeSvg(context, svgText)
+                if (rasterBitmap != null) {
+                    val pngName = displayName.replace(Regex("\\.svg$", RegexOption.IGNORE_CASE), "") + ".png"
+                    return ProcessedAttachment(
+                        id = "${System.currentTimeMillis()}_$index",
+                        displayName = pngName,
+                        mimeType = "image/png",
+                        sizeBytes = rasterBitmap.allocationByteCount.toLong(),
+                        bitmap = scaleBitmapIfNeeded(rasterBitmap),
+                        svgSource = svgText
+                    )
+                } else {
+                    return ProcessedAttachment(
+                        id = "${System.currentTimeMillis()}_$index",
+                        displayName = displayName,
+                        mimeType = "image/svg+xml",
+                        sizeBytes = svgBytes.size.toLong(),
+                        textContent = svgText.take(MAX_TEXT_CHARS),
+                        svgSource = svgText
+                    )
+                }
+            }
         }
 
         val isArchive = isArchiveExtension(lowerName) || mimeType in setOf(

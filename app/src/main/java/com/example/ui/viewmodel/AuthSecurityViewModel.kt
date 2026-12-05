@@ -166,10 +166,34 @@ class AuthSecurityViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             if (isCloudAuthenticated) {
                 firestoreRepo.ensureUserProfile(displayName, email)
+                firestoreRepo.observeUserProfile()
+                    .catch { error ->
+                        if (error is CancellationException) throw error
+                        Log.w(TAG, "Cloud key hydration warning", error)
+                    }
+                    .collect { profile ->
+                        if (profile != null) {
+                            profile.geminiApiKey?.let { cloudGemKey ->
+                                val clean = cloudGemKey.trim()
+                                val localGem = localPrefs.getExternalAiKey(currentUserId, "gemini_custom")
+                                if (clean != localGem) {
+                                    localPrefs.saveExternalAiKey(currentUserId, "gemini_custom", clean)
+                                }
+                            }
+                            profile.aiStudioApiKey?.let { cloudStudioKey ->
+                                val clean = cloudStudioKey.trim()
+                                val localStudio = localPrefs.getExternalAiKey(currentUserId, "ai_studio")
+                                if (clean != localStudio) {
+                                    localPrefs.saveExternalAiKey(currentUserId, "ai_studio", clean)
+                                }
+                            }
+                        }
+                    }
             }
-            // Attempt automatic device keystore unwrap if wrapped key exists
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             val wrapped = localPrefs.loadWrappedVaultKey(currentUserId)
-            if (wrapped != null) {
+            if (wrapped != null && _vaultKey.value == null) {
                 _vaultKey.value = wrapped
             }
         }
@@ -440,12 +464,39 @@ class AuthSecurityViewModel(
 
     fun saveExternalAiKey(provider: String, apiKey: String) {
         viewModelScope.launch {
-            localPrefs.saveExternalAiKey(currentUserId, provider, apiKey)
-            val cleanName = provider.replaceFirstChar { it.uppercase() }
-            _statusMessage.value = if (apiKey.isBlank()) {
-                "Clave de $cleanName eliminada."
+            val clean = apiKey.trim().take(300)
+            localPrefs.saveExternalAiKey(currentUserId, provider, clean)
+            val cloudField = when (provider.lowercase()) {
+                "gemini_custom" -> "geminiApiKey"
+                "ai_studio" -> "aiStudioApiKey"
+                else -> null
+            }
+            val label = when (provider.lowercase()) {
+                "gemini_custom" -> "Gemini"
+                "ai_studio" -> "Google AI Studio"
+                else -> provider.replaceFirstChar { it.uppercase() }
+            }
+            if (cloudField != null && isCloudAuthenticated) {
+                val res = firestoreRepo.updateUserProfileFields(mapOf(cloudField to clean))
+                if (res.isSuccess) {
+                    _statusMessage.value = if (clean.isBlank()) {
+                        "Clave de $label eliminada de tu cuenta de Google y del dispositivo."
+                    } else {
+                        "Clave API de $label guardada en tu cuenta de Google (${email.orEmpty()}) y cifrada en el dispositivo."
+                    }
+                } else {
+                    _statusMessage.value = if (clean.isBlank()) {
+                        "Clave de $label eliminada localmente (pendiente de red para sincronizar)."
+                    } else {
+                        "Clave API de $label guardada localmente; error al sincronizar con Google."
+                    }
+                }
             } else {
-                "Clave API de $cleanName cifrada con Keystore."
+                _statusMessage.value = if (clean.isBlank()) {
+                    "Clave de $label eliminada."
+                } else {
+                    "Clave API de $label cifrada con Keystore."
+                }
             }
         }
     }

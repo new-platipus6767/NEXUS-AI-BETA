@@ -44,6 +44,8 @@ service cloud.firestore {
              data.fontScale is number && data.fontScale >= 0.8 && data.fontScale <= 2.0 &&
              data.pushAlertsEnabled is bool &&
              data.highContrastMode is bool &&
+             (!('geminiApiKey' in data) || (data.geminiApiKey is string && data.geminiApiKey.size() <= 300)) &&
+             (!('aiStudioApiKey' in data) || (data.aiStudioApiKey is string && data.aiStudioApiKey.size() <= 300)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -114,14 +116,14 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['userId', 'displayName', 'twoFactorEnabled', 'biometricLockEnabled', 'e2eeEnabled', 'themeMode', 'fontScale', 'pushAlertsEnabled', 'highContrastMode', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'twoFactorEnabled', 'totpSecretCiphertext', 'biometricLockEnabled', 'e2eeEnabled', 'e2eeSalt', 'e2eeVerifier', 'themeMode', 'fontScale', 'pushAlertsEnabled', 'highContrastMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'twoFactorEnabled', 'totpSecretCiphertext', 'biometricLockEnabled', 'e2eeEnabled', 'e2eeSalt', 'e2eeVerifier', 'themeMode', 'fontScale', 'pushAlertsEnabled', 'highContrastMode', 'geminiApiKey', 'aiStudioApiKey', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming(), userId);
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'twoFactorEnabled', 'totpSecretCiphertext', 'biometricLockEnabled', 'e2eeEnabled', 'e2eeSalt', 'e2eeVerifier', 'themeMode', 'fontScale', 'pushAlertsEnabled', 'highContrastMode', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'twoFactorEnabled', 'totpSecretCiphertext', 'biometricLockEnabled', 'e2eeEnabled', 'e2eeSalt', 'e2eeVerifier', 'themeMode', 'fontScale', 'pushAlertsEnabled', 'highContrastMode', 'geminiApiKey', 'aiStudioApiKey', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
       match /threads/{threadId} {

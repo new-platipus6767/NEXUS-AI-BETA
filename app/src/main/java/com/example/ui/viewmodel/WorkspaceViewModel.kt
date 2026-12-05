@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -11,12 +12,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.ai.AiModelOption
+import com.example.data.ai.AiProvider
 import com.example.data.ai.AttachmentProcessor
 import com.example.data.ai.ChatHistoryTurn
 import com.example.data.ai.ExternalAiCredentials
 import com.example.data.ai.ImageAspectOption
 import com.example.data.ai.NexusAiRepository
 import com.example.data.ai.ProcessedAttachment
+import com.example.data.ai.SvgRasterConverter
 import com.example.data.integrations.ArtifactFormat
 import com.example.data.integrations.ChatArtifactMeta
 import com.example.data.integrations.NetworkMonitor
@@ -636,6 +639,8 @@ class WorkspaceViewModel(
                 perplexityKey = localPrefs.getExternalAiKey(currentUserId, "perplexity"),
                 openAiKey = localPrefs.getExternalAiKey(currentUserId, "openai"),
                 anthropicKey = localPrefs.getExternalAiKey(currentUserId, "anthropic"),
+                customGeminiKey = localPrefs.getExternalAiKey(currentUserId, "gemini_custom"),
+                aiStudioKey = localPrefs.getExternalAiKey(currentUserId, "ai_studio"),
                 supabaseUrl = prefsSnap.supabaseUrl,
                 supabaseAnonKey = localPrefs.getSupabaseAnonKey(currentUserId),
                 stripeKey = localPrefs.getExternalAiKey(currentUserId, "stripe")
@@ -652,19 +657,31 @@ class WorkspaceViewModel(
 
             val userMsgId = UUID.randomUUID().toString()
             val attachmentNames = currentAttachments.map { it.displayName }
-            val online = uiState.value.isOnline
-            val historyTurns = uiState.value.messages
+            val online = !prefsSnap.forcedOfflineMode && NetworkMonitor.isCurrentlyOnline(appContext)
+            val historyMessagesSnapshot = uiState.value.messages
+            val shouldConvertSvgToPng = detectSvgToPngRequest(effectivePrompt, currentAttachments)
+            val shouldGenerateImageInChat = !shouldConvertSvgToPng &&
+                activeMode == WorkspaceMode.RESEARCH &&
+                requestedArtifactFormat == null &&
+                detectChatImageGenerationIntent(effectivePrompt, historyMessagesSnapshot)
+
+            val historyTurns = historyMessagesSnapshot
                 .filter { it.id != userMsgId && (it.role == "USER" || it.role == "ASSISTANT") }
                 .map { ChatHistoryTurn(isUser = it.role == "USER", text = it.content) }
 
             _attachments.value = emptyList()
-            if (online) {
-                _streamStatusNote.value = if (deepResearch) {
-                    "Iniciando Deep Research..."
-                } else if (webSearch) {
-                    "Consultando fuentes web..."
-                } else {
-                    "Conectando con ${activeModel.shortLabel}..."
+            if (shouldConvertSvgToPng) {
+                _streamStatusNote.value = "Convirtiendo SVG a imagen PNG..."
+                _streamState.value = StreamUiState.Loading
+            } else if (online) {
+                _streamStatusNote.value = when {
+                    shouldGenerateImageInChat && activeModel.provider == AiProvider.PUBLIC_KEYLESS ->
+                        "Generando imagen con ChatGPT / Pollinations..."
+                    shouldGenerateImageInChat ->
+                        "Generando imagen con ${activeModel.shortLabel}..."
+                    deepResearch -> "Iniciando Deep Research..."
+                    webSearch -> "Consultando fuentes web..."
+                    else -> "Conectando con ${activeModel.shortLabel}..."
                 }
                 _streamState.value = StreamUiState.Loading
                 lastFailedPrompt = effectivePrompt
@@ -729,6 +746,43 @@ class WorkspaceViewModel(
                 }
             }
 
+            if (shouldConvertSvgToPng) {
+                val svgBitmap = resolveSvgBitmapForConversion(
+                    prompt = effectivePrompt,
+                    attachments = currentAttachments,
+                    historyMessages = historyMessagesSnapshot
+                )
+                if (svgBitmap != null) {
+                    val pngArtifact = PackageArtifactBuilder.savePngArtifact(
+                        context = appContext,
+                        namePrefix = "svg_png",
+                        bitmap = svgBitmap,
+                        summaryText = "SVG convertido a PNG (${svgBitmap.width}×${svgBitmap.height}px)"
+                    )
+                    _imageHistory.value = listOf(
+                        GeneratedImageEntry(
+                            id = UUID.randomUUID().toString(),
+                            prompt = effectivePrompt,
+                            bitmap = svgBitmap,
+                            aspectLabel = "${svgBitmap.width}×${svgBitmap.height}"
+                        )
+                    ) + _imageHistory.value
+                    persistUserJob.join()
+                    saveAssistantMessage(
+                        threadId = threadId,
+                        content = "SVG convertido a **${pngArtifact.fileName}** (${svgBitmap.width}×${svgBitmap.height}px PNG). Puedes guardarlo, compartirlo o editarlo abajo.",
+                        analysis = null,
+                        metricsJson = encodeArtifactJson(pngArtifact),
+                        modelId = "nexus-svg-png",
+                        key = key
+                    )
+                    lastFailedPrompt = null
+                    _streamStatusNote.value = ""
+                    _streamState.value = StreamUiState.Idle
+                    return@launch
+                }
+            }
+
             if (!online) {
                 persistUserJob.join()
                 handleOfflineResponse(
@@ -745,7 +799,55 @@ class WorkspaceViewModel(
             }
 
             try {
-                if (activeMode == WorkspaceMode.DATA) {
+                if (shouldGenerateImageInChat) {
+                    val lastPngMsg = historyMessagesSnapshot.lastOrNull { it.role == "ASSISTANT" }
+                        ?.takeIf { it.artifact?.format == ArtifactFormat.PNG }
+                    val sourceImg = currentAttachments.firstOrNull { it.bitmap != null }?.bitmap
+                        ?: lastPngMsg?.artifact?.filePath?.let { path ->
+                            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                        }
+                    val imagePrompt = enrichImagePromptFromHistory(effectivePrompt, historyMessagesSnapshot)
+                    val generatedBitmap = aiRepo.generateOrEditImage(
+                        prompt = imagePrompt,
+                        aspectOption = _imageAspect.value,
+                        sourceBitmap = sourceImg,
+                        selectedModel = activeModel,
+                        credentials = credentials
+                    )
+                    val pngArtifact = PackageArtifactBuilder.savePngArtifact(
+                        context = appContext,
+                        namePrefix = "nexus_img",
+                        bitmap = generatedBitmap,
+                        summaryText = "Imagen PNG generada (${generatedBitmap.width}×${generatedBitmap.height}px)"
+                    )
+                    _imageHistory.value = listOf(
+                        GeneratedImageEntry(
+                            id = UUID.randomUUID().toString(),
+                            prompt = imagePrompt,
+                            bitmap = generatedBitmap,
+                            aspectLabel = _imageAspect.value.label
+                        )
+                    ) + _imageHistory.value
+
+                    val imageSummary = "Imagen generada para «${imagePrompt.take(220)}»."
+                    val usedImageModel = if (activeModel.provider == AiProvider.PUBLIC_KEYLESS) {
+                        "ChatGPT Image (Sin Key)"
+                    } else {
+                        activeModel.shortLabel
+                    }
+                    persistUserJob.join()
+                    saveAssistantMessage(
+                        threadId = threadId,
+                        content = imageSummary,
+                        analysis = null,
+                        metricsJson = encodeArtifactJson(pngArtifact),
+                        modelId = usedImageModel,
+                        key = key
+                    )
+                    lastFailedPrompt = null
+                    _streamStatusNote.value = ""
+                    _streamState.value = StreamUiState.Idle
+                } else if (activeMode == WorkspaceMode.DATA) {
                     val analysis = aiRepo.analyzeDataStructured(effectivePrompt, currentAttachments)
                     val metricsJson = encodeAnalysisJson(analysis)
                     val summaryMarkdown = buildString {
@@ -817,7 +919,7 @@ class WorkspaceViewModel(
                         )
                     }
 
-                    val builtArtifact = if (requestedArtifactFormat != null) {
+                    val packagedArtifact = if (requestedArtifactFormat != null) {
                         val filesToPack = when {
                             extractedFiles.isNotEmpty() -> extractedFiles
                             studioFiles.isNotEmpty() -> studioFiles
@@ -845,6 +947,34 @@ class WorkspaceViewModel(
                             }.getOrNull()
                         } else null
                     } else null
+
+                    val autoSvgPngArtifact = if (packagedArtifact == null && requestedArtifactFormat == null) {
+                        val inlineSvg = extractSvgMarkup(fullAnswer)
+                        if (inlineSvg != null) {
+                            runCatching {
+                                val bmp = SvgRasterConverter.rasterizeSvg(appContext, inlineSvg)
+                                if (bmp != null) {
+                                    PackageArtifactBuilder.savePngArtifact(
+                                        context = appContext,
+                                        namePrefix = "svg_render",
+                                        bitmap = bmp,
+                                        summaryText = "Vista PNG generada automáticamente desde el SVG (${bmp.width}×${bmp.height}px)"
+                                    ).also {
+                                        _imageHistory.value = listOf(
+                                            GeneratedImageEntry(
+                                                id = UUID.randomUUID().toString(),
+                                                prompt = effectivePrompt,
+                                                bitmap = bmp,
+                                                aspectLabel = "${bmp.width}×${bmp.height}"
+                                            )
+                                        ) + _imageHistory.value
+                                    }
+                                } else null
+                            }.getOrNull()
+                        } else null
+                    } else null
+
+                    val builtArtifact = packagedArtifact ?: autoSvgPngArtifact
 
                     val metaJson = when {
                         builtArtifact != null -> encodeArtifactJson(builtArtifact, collectedCitations)
@@ -879,24 +1009,72 @@ class WorkspaceViewModel(
             ?: uiState.value.messages.lastOrNull { it.role == "USER" }?.content
         if (!prompt.isNullOrBlank()) {
             _streamState.value = StreamUiState.Idle
-            submitPrompt(prompt, overrideModel = AiModelOption.FLASH)
+            val retryModel = if (uiState.value.selectedModel == AiModelOption.CHATGPT_KEYLESS) {
+                AiModelOption.CHATGPT_KEYLESS
+            } else {
+                AiModelOption.FLASH
+            }
+            submitPrompt(prompt, overrideModel = retryModel)
         }
     }
 
     fun generateImage(prompt: String) {
         if (prompt.isBlank()) return
-        if (!uiState.value.isOnline) {
-            _imageState.value = ImageStudioUiState.Error("La generación de imágenes requiere conexión a internet.")
-            return
-        }
         viewModelScope.launch {
             _imageState.value = ImageStudioUiState.Loading
-            val source = _editingBitmap.value ?: _attachments.value.firstOrNull { it.bitmap != null }?.bitmap
+            val currentAttachments = _attachments.value
+            val source = _editingBitmap.value ?: currentAttachments.firstOrNull { it.bitmap != null }?.bitmap
+
+            val svgBitmap = if (detectSvgToPngRequest(prompt, currentAttachments)) {
+                resolveSvgBitmapForConversion(
+                    prompt = prompt,
+                    attachments = currentAttachments,
+                    historyMessages = uiState.value.messages
+                )
+            } else {
+                extractSvgMarkup(prompt)?.let { svg ->
+                    SvgRasterConverter.rasterizeSvg(appContext, svg)
+                }
+            }
+
+            if (svgBitmap != null) {
+                val entry = GeneratedImageEntry(
+                    id = UUID.randomUUID().toString(),
+                    prompt = prompt,
+                    bitmap = svgBitmap,
+                    aspectLabel = "${svgBitmap.width}×${svgBitmap.height}"
+                )
+                _imageHistory.value = listOf(entry) + _imageHistory.value
+                _imageState.value = ImageStudioUiState.Success(svgBitmap, prompt)
+                _editingBitmap.value = null
+                _attachments.value = emptyList()
+                return@launch
+            }
+
+            if (!uiState.value.isOnline) {
+                _imageState.value = ImageStudioUiState.Error("La generación de imágenes requiere conexión a internet.")
+                return@launch
+            }
+
             try {
+                val prefsSnap = localPrefsSnapshotFlow.first()
+                val activeModel = AiModelOption.fromId(prefsSnap.selectedModelId)
+                val credentials = ExternalAiCredentials(
+                    perplexityKey = localPrefs.getExternalAiKey(currentUserId, "perplexity"),
+                    openAiKey = localPrefs.getExternalAiKey(currentUserId, "openai"),
+                    anthropicKey = localPrefs.getExternalAiKey(currentUserId, "anthropic"),
+                    customGeminiKey = localPrefs.getExternalAiKey(currentUserId, "gemini_custom"),
+                    aiStudioKey = localPrefs.getExternalAiKey(currentUserId, "ai_studio"),
+                    supabaseUrl = prefsSnap.supabaseUrl,
+                    supabaseAnonKey = localPrefs.getSupabaseAnonKey(currentUserId),
+                    stripeKey = localPrefs.getExternalAiKey(currentUserId, "stripe")
+                )
                 val bitmap = aiRepo.generateOrEditImage(
                     prompt = prompt,
                     aspectOption = _imageAspect.value,
-                    sourceBitmap = source
+                    sourceBitmap = source,
+                    selectedModel = activeModel,
+                    credentials = credentials
                 )
                 val entry = GeneratedImageEntry(
                     id = UUID.randomUUID().toString(),
@@ -907,6 +1085,7 @@ class WorkspaceViewModel(
                 _imageHistory.value = listOf(entry) + _imageHistory.value
                 _imageState.value = ImageStudioUiState.Success(bitmap, prompt)
                 _editingBitmap.value = null
+                _attachments.value = emptyList()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1028,7 +1207,7 @@ class WorkspaceViewModel(
                 }
                 appendLine()
             }
-            appendLine("_Tu consulta ha quedado guardada localmente. Cuando recuperes conexión podrás consultarla con NE><US Flash 3.8._")
+            appendLine("_Tu consulta ha quedado guardada localmente. Cuando recuperes conexión podrás consultarla con NE><US AI._")
         }
 
         offlineDao.upsertMessage(
@@ -1246,6 +1425,147 @@ class WorkspaceViewModel(
             else -> rawLang
         }
         return lang to code
+    }
+
+    private fun extractSvgMarkup(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        val match = Regex("(?is)<svg\\b[\\s\\S]*?</svg>").find(text) ?: return null
+        return match.value.trim()
+    }
+
+    private fun detectSvgToPngRequest(
+        prompt: String,
+        attachments: List<ProcessedAttachment>
+    ): Boolean {
+        val lower = prompt.lowercase()
+        val hasSvgAttachment = attachments.any { !it.svgSource.isNullOrBlank() }
+        val mentionsSvg = lower.contains("svg") || extractSvgMarkup(prompt) != null
+        val wantsRasterOutput = Regex(
+            "\\b(png|jpg|jpeg|webp|imagen|image|foto|convierte|convertir|convert|transforma|pasa|pasar|exporta|raster|rasteriza|saca|haz|hazme|hagas|genera|dame|quiero)\\b"
+        ).containsMatchIn(lower)
+        if (hasSvgAttachment && (wantsRasterOutput || prompt.isBlank())) return true
+        return mentionsSvg && (lower.contains("png") || wantsRasterOutput)
+    }
+
+    private suspend fun resolveSvgBitmapForConversion(
+        prompt: String,
+        attachments: List<ProcessedAttachment>,
+        historyMessages: List<DecryptedMessage>
+    ): Bitmap? {
+        attachments.firstOrNull { !it.svgSource.isNullOrBlank() && it.bitmap != null }?.bitmap?.let {
+            return it
+        }
+        val svgText = attachments.firstOrNull { !it.svgSource.isNullOrBlank() }?.svgSource
+            ?: attachments.firstNotNullOfOrNull { extractSvgMarkup(it.textContent) }
+            ?: extractSvgMarkup(prompt)
+            ?: historyMessages.asReversed().firstNotNullOfOrNull { extractSvgMarkup(it.content) }
+            ?: return null
+        return SvgRasterConverter.rasterizeSvg(appContext, svgText)
+    }
+
+    private fun detectChatImageGenerationIntent(
+        prompt: String,
+        historyMessages: List<DecryptedMessage> = emptyList()
+    ): Boolean {
+        val lower = prompt.trim().lowercase()
+        if (lower.isBlank()) return false
+
+        val isCodeOrPackagePrompt = Regex(
+            "\\b(app|aplicaci[oó]n|p[aá]gina\\s+web|sitio\\s+web|html|css|javascript|typescript|react|kotlin|android|python|c[oó]digo|programa|script|json|sql|base\\s+de\\s+datos|apk|aab|zip|svg)\\b"
+        ).containsMatchIn(lower)
+        if (isCodeOrPackagePrompt) return false
+
+        val imageNouns = Regex(
+            "\\b(imagen|im[aá]genes|foto|fotos|fotograf[ií]a|ilustraci[oó]n|dibujo|retrato|logo|logotipo|wallpaper|fondo\\s+de\\s+pantalla|p[oó]ster|poster|avatar|arte|boceto|caricatura|image|picture|photo|illustration|drawing|portrait)\\b"
+        )
+        val drawVerbs = Regex(
+            "\\b(dibuja|dib[uú]jame|ilustra|pinta|p[ií]ntame|draw|paint|sketch)\\b"
+        )
+        val actionVerbs = Regex(
+            "\\b(genera|gen[eé]rame|crea|cr[eé]ame|haz|hazme|hazlo|hagas|hacer|hace|dise[nñ]a|edita|mejora|transforma|renderiza|dame|quiero|necesito|mu[eé]strame|generate|create|make|render|imagine|edit)\\b"
+        )
+
+        val isPureMetaQuestion = Regex(
+            "^(por\\s+qu[eé]|qu[eé]\\s+es|qu[eé]\\s+son|c[oó]mo\\s+funciona|para\\s+qu[eé]|explica|cu[aá]l\\s+es)\\b"
+        ).containsMatchIn(lower) && !drawVerbs.containsMatchIn(lower) &&
+            !Regex("\\b(hazme|hazlo|cr[eé]ame|gen[eé]rame|dib[uú]jame|dibuja)\\b").containsMatchIn(lower)
+        if (isPureMetaQuestion) return false
+
+        if (drawVerbs.containsMatchIn(lower) ||
+            (imageNouns.containsMatchIn(lower) && actionVerbs.containsMatchIn(lower))
+        ) {
+            return true
+        }
+
+        // If the most recent message was a generated PNG, treat visual refinement follow-ups
+        // (e.g. "que se vea la tele y el niño sentado en el sofá", "añade un perro", "estilo anime")
+        // as an instruction to update/regenerate the image.
+        val lastMsgWasPng = historyMessages.lastOrNull()?.artifact?.format == ArtifactFormat.PNG
+        if (lastMsgWasPng) {
+            val isGreetingOrAck = Regex(
+                "^(hola|buenas|gracias|muchas\\s+gracias|ok|vale|perfecto|genial|adi[oó]s|chao|bien|sí|si|no)[!.,\\s]*$"
+            ).matches(lower)
+            if (!isGreetingOrAck) {
+                val startsWithRefinement = Regex(
+                    "^(que\\s+(se\\s+vea|salga|aparezca|est[eé]|tenga|haya|parezca)|a[nñ]ade|a[nñ][aá]dele|agrega|pon(le)?|quita(le)?|cambia(le)?|mueve|haz\\s+que|hazla|hazlo|mejor|ahora|con\\s+|sin\\s+|m[aá]s\\s+|menos\\s+|estilo\\s+|fondo\\s+|de\\s+noche|de\\s+d[ií]a|pero\\s+|y\\s+(que|con|sin|pon|a[nñ]ade))\\b"
+                ).containsMatchIn(lower)
+                val looksLikeShortVisualDescription = !lower.contains("?") && lower.length in 6..140 &&
+                    !Regex("\\b(resumen|traduce|busca|calcula|explica|cu[aá]nto|qui[eé]n)\\b").containsMatchIn(lower)
+                if (startsWithRefinement || looksLikeShortVisualDescription) {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    private fun enrichImagePromptFromHistory(
+        prompt: String,
+        historyMessages: List<DecryptedMessage>
+    ): String {
+        val cleaned = prompt
+            .replace(Regex("(?i)\\b(con\\s+chatgpt|por\\s+favor|y\\s+ya\\s+est[aá]|sin\\s+m[aá]s)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { prompt }
+
+        val lastPngAssistant = historyMessages.lastOrNull {
+            it.role == "ASSISTANT" && it.artifact?.format == ArtifactFormat.PNG
+        }
+        val previousImagePrompt = lastPngAssistant?.let { msg ->
+            Regex("«([^»]+)»").find(msg.content)?.groupValues?.getOrNull(1)?.trim()
+        }
+
+        val isFollowUpRefinement = Regex(
+            "(?i)^(que\\s+(se\\s+vea|salga|aparezca|est[eé]|tenga|haya|parezca)|a[nñ]ade|a[nñ][aá]dele|agrega|pon(le)?|quita(le)?|cambia(le)?|mueve|haz\\s+que|hazla|hazlo|mejor|ahora|con\\s+|sin\\s+|m[aá]s\\s+|menos\\s+|estilo\\s+|fondo\\s+|pero\\s+|y\\s+)"
+        ).containsMatchIn(cleaned) || (cleaned.length < 48 && Regex(
+            "(?i)\\b(hazlo|hazla|eso|esa\\s+imagen|la\\s+imagen|lo\\s+mismo|otra\\s+vez|reintenta|chatgpt)\\b"
+        ).containsMatchIn(cleaned))
+
+        if (lastPngAssistant != null && historyMessages.lastOrNull()?.id == lastPngAssistant.id && isFollowUpRefinement) {
+            if (!previousImagePrompt.isNullOrBlank()) {
+                return "${previousImagePrompt.take(180)}, $cleaned"
+            }
+        }
+
+        val isGenericRetry = cleaned.length < 48 && Regex(
+            "(?i)\\b(hazlo|hazla|eso|esa\\s+imagen|la\\s+imagen|lo\\s+mismo|otra\\s+vez|reintenta|chatgpt)\\b"
+        ).containsMatchIn(cleaned)
+        if (!isGenericRetry) return cleaned
+
+        val priorUserSubject = historyMessages.asReversed()
+            .firstOrNull { msg ->
+                msg.role == "USER" &&
+                    msg.content.length > 10 &&
+                    !msg.content.equals(prompt, ignoreCase = true) &&
+                    !Regex("(?i)\\b(por\\s+qu[eé]|hazlo\\s+con|svg)\\b").containsMatchIn(msg.content)
+            }?.content
+        return if (!priorUserSubject.isNullOrBlank()) {
+            "$priorUserSubject ($cleaned)"
+        } else {
+            cleaned
+        }
     }
 
     companion object {

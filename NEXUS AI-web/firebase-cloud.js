@@ -20,17 +20,9 @@ import {
   onSnapshot,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js";
-import {
-  initializeAppCheck,
-  ReCaptchaEnterpriseProvider
-} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app-check.js";
-import {
-  getAI,
-  getGenerativeModel,
-  GoogleAIBackend
-} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-ai.js";
 
 // Configuración sincronizada con app/google-services.json y firebase_applet_config.xml
+// Sin dependencia de Firebase AI Logic ni App Check en la versión web (GitHub Pages)
 const FIREBASE_CONFIG = {
   apiKey: ["AIzaSyCII2eCKj7", "VBzP7a3Imu8P4JczfJZmEYF0"].join(""),
   authDomain: "gen-lang-client-0170236143.firebaseapp.com",
@@ -46,33 +38,14 @@ const FIRESTORE_DATABASE_ID =
 let app = null;
 let auth = null;
 let db = null;
-let ai = null;
-let appCheckInitAttempted = false;
 
 function ensureInitialized() {
   if (!app) {
     app = initializeApp(FIREBASE_CONFIG);
     auth = getAuth(app);
     db = getFirestore(app, FIRESTORE_DATABASE_ID);
-
-    // Solo inicializar App Check Web si existe una Web Site Key de reCAPTCHA Enterprise
-    // (La clave de firebase_applet_config.xml es solo para Android y da HTTP 400 en navegadores)
-    const webRecaptchaKey = (localStorage.getItem("nexus_web_recaptcha_key") || "").trim();
-    if (webRecaptchaKey && !appCheckInitAttempted) {
-      appCheckInitAttempted = true;
-      try {
-        initializeAppCheck(app, {
-          provider: new ReCaptchaEnterpriseProvider(webRecaptchaKey),
-          isTokenAutoRefreshEnabled: true
-        });
-      } catch (err) {
-        console.warn("AppCheck Web init warning:", err);
-      }
-    }
-
-    ai = getAI(app, { backend: new GoogleAIBackend() });
   }
-  return { app, auth, db, ai };
+  return { app, auth, db };
 }
 
 function sanitizeId(raw, prefix) {
@@ -129,7 +102,52 @@ export const NexusCloud = {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
+      return null;
     }
+    return snap.data() || null;
+  },
+
+  async loadUserProfile() {
+    const user = this.getCurrentUser();
+    if (!user) return null;
+    const { db: fbDb } = ensureInitialized();
+    const snap = await getDoc(doc(fbDb, "users", user.uid));
+    return snap.exists() ? (snap.data() || null) : null;
+  },
+
+  subscribeUserProfile(onProfile, onError) {
+    const user = this.getCurrentUser();
+    if (!user) return () => {};
+    const { db: fbDb } = ensureInitialized();
+    const ref = doc(fbDb, "users", user.uid);
+    return onSnapshot(
+      ref,
+      (snap) => {
+        if (snap.exists()) {
+          onProfile(snap.data() || null);
+        }
+      },
+      (err) => {
+        if (onError) onError(err);
+      }
+    );
+  },
+
+  async saveCloudApiKeys({ aiStudioApiKey, geminiApiKey }) {
+    const user = this.getCurrentUser();
+    if (!user) return false;
+    await this.ensureUserProfile(user);
+    const { db: fbDb } = ensureInitialized();
+    const ref = doc(fbDb, "users", user.uid);
+    const payload = { updatedAt: serverTimestamp() };
+    if (typeof aiStudioApiKey === "string") {
+      payload.aiStudioApiKey = aiStudioApiKey.trim().slice(0, 300);
+    }
+    if (typeof geminiApiKey === "string") {
+      payload.geminiApiKey = geminiApiKey.trim().slice(0, 300);
+    }
+    await updateDoc(ref, payload);
+    return true;
   },
 
   async updateUserPreferences(prefs) {
@@ -162,7 +180,7 @@ export const NexusCloud = {
             id: d.id,
             title: data.title || "Conversación",
             mode: data.mode || "RESEARCH",
-            modelName: data.modelName || "gemini-3.8-flash",
+            modelName: data.modelName || "gemini-2.5-flash",
             preview: data.encryptedPreview || "",
             messageCount: data.messageCount || 0,
             updatedAt: ts.toLocaleString(),
@@ -224,7 +242,7 @@ export const NexusCloud = {
         userId: uid,
         title: (thread.title || "Nueva consulta").slice(0, 600),
         mode: validMode,
-        modelName: (thread.modelName || "gemini-3.8-flash").slice(0, 80),
+        modelName: (thread.modelName || "gemini-2.5-flash").slice(0, 80),
         encryptedPreview: (message.content || "").slice(0, 4000),
         e2eeProtected: false,
         messageCount: totalMessages || 1,
@@ -235,7 +253,7 @@ export const NexusCloud = {
       await updateDoc(threadRef, {
         title: (thread.title || "Conversación").slice(0, 600),
         mode: validMode,
-        modelName: (thread.modelName || "gemini-3.8-flash").slice(0, 80),
+        modelName: (thread.modelName || "gemini-2.5-flash").slice(0, 80),
         encryptedPreview: (message.content || "").slice(0, 4000),
         e2eeProtected: false,
         messageCount: totalMessages || 1,
@@ -324,71 +342,6 @@ export const NexusCloud = {
       id: docSnap.id,
       ...docSnap.data()
     };
-  },
-
-  async generateWithFirebaseAi({ modelId, mode, promptText, attachments, history }) {
-    const { ai: fbAi } = ensureInitialized();
-    const candidateModels = Array.from(
-      new Set([modelId || "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"])
-    );
-
-    const systemInstruction =
-      mode === "CODE"
-        ? "Eres NE><US AI Architect. Responde en español y entrega código web completo y funcional dentro de bloques ```html."
-        : "Eres NE><US AI, un asistente experto. Responde con claridad y rigor técnico en el idioma del usuario.";
-
-    const parts = [];
-    if (Array.isArray(history) && history.length > 0) {
-      const contextText = history
-        .slice(-6)
-        .map((m) => `${m.role === "user" ? "Usuario" : "NE><US AI"}: ${m.content}`)
-        .join("\n");
-      parts.push({
-        text: `Historial reciente:\n${contextText}\n\nConsulta actual (${mode}): ${promptText}`
-      });
-    } else {
-      parts.push({ text: `[Modo ${mode}] ${promptText}` });
-    }
-
-    for (const att of attachments || []) {
-      if (att.dataUrl && att.type && att.type.startsWith("image/")) {
-        const base64 = att.dataUrl.split(",")[1];
-        if (base64) {
-          parts.push({
-            inlineData: {
-              mimeType: att.type,
-              data: base64
-            }
-          });
-        }
-      } else if (att.textContent) {
-        parts.push({ text: `\n[Archivo adjunto: ${att.name}]\n${att.textContent.slice(0, 12000)}` });
-      }
-    }
-
-    let lastError = null;
-    for (const candidate of candidateModels) {
-      try {
-        const model = getGenerativeModel(fbAi, {
-          model: candidate,
-          systemInstruction
-        });
-        const result = await model.generateContent({
-          contents: [{ role: "user", parts }]
-        });
-        const text = result?.response?.text?.() || "";
-        if (text) {
-          return { text, modelUsed: candidate };
-        }
-      } catch (err) {
-        lastError = err;
-        const msg = String(err?.message || err || "");
-        if (/401|403|app check|unauthenticated|permission/i.test(msg)) {
-          throw err;
-        }
-      }
-    }
-    throw lastError || new Error("No se recibió respuesta del modelo en Firebase AI Logic.");
   }
 };
 

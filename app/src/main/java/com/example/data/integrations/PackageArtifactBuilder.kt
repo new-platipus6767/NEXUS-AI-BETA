@@ -14,6 +14,8 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+import android.graphics.Bitmap
+
 enum class ArtifactFormat(
     val extension: String,
     val label: String,
@@ -21,7 +23,12 @@ enum class ArtifactFormat(
 ) {
     APK("apk", "APK", "application/vnd.android.package-archive"),
     AAB("aab", "AAB", "application/octet-stream"),
-    ZIP("zip", "ZIP", "application/zip")
+    ZIP("zip", "ZIP", "application/zip"),
+    PNG("png", "PNG", "image/png");
+
+    companion object {
+        val packageFormats: List<ArtifactFormat> = listOf(APK, AAB, ZIP)
+    }
 }
 
 data class ChatArtifactMeta(
@@ -77,6 +84,7 @@ object PackageArtifactBuilder {
             ArtifactFormat.ZIP -> "Proyecto completo comprimido ($cleanLang · ${result.entryCount} archivos)."
             ArtifactFormat.APK -> "APK Android firmado (AXML + classes.dex + firma v1/v2) listo para instalar."
             ArtifactFormat.AAB -> "Android App Bundle .aab firmado (BundleConfig.pb + base/dex/classes.dex + recursos)."
+            ArtifactFormat.PNG -> "Imagen PNG lista para previsualizar, guardar y compartir."
         }
 
         ChatArtifactMeta(
@@ -88,6 +96,36 @@ object PackageArtifactBuilder {
             sha256 = sha256,
             entryCount = result.entryCount,
             summary = summary
+        )
+    }
+
+    suspend fun savePngArtifact(
+        context: Context,
+        namePrefix: String,
+        bitmap: Bitmap,
+        summaryText: String
+    ): ChatArtifactMeta = withContext(Dispatchers.IO) {
+        val slug = sanitizePackageSlug(namePrefix).take(32).ifBlank { "nexus_img" }
+        val fileName = "${slug}_${System.currentTimeMillis()}.png"
+        val dir = File(context.filesDir, "artifacts").apply { mkdirs() }
+        val outFile = File(dir, fileName)
+        val baos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        val pngBytes = baos.toByteArray()
+        outFile.writeBytes(pngBytes)
+        val sha256 = MessageDigest.getInstance("SHA-256")
+            .digest(pngBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        ChatArtifactMeta(
+            id = UUID.randomUUID().toString(),
+            fileName = fileName,
+            format = ArtifactFormat.PNG,
+            filePath = outFile.absolutePath,
+            sizeBytes = outFile.length(),
+            sha256 = sha256,
+            entryCount = 1,
+            summary = summaryText
         )
     }
 
@@ -156,6 +194,9 @@ object PackageArtifactBuilder {
                 }
                 val signedAab = ApkSignerV2.buildV1SignedZip(entries, identity)
                 BuiltArtifactData(signedAab, entries.size + 3)
+            }
+            ArtifactFormat.PNG -> {
+                BuiltArtifactData(code.toByteArray(Charsets.UTF_8), 1)
             }
         }
     }

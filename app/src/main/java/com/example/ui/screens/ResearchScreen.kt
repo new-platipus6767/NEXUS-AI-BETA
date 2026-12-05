@@ -64,6 +64,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderZip
@@ -116,6 +117,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -415,10 +423,53 @@ fun ResearchScreen(
         }
     }
 
+    fun pasteFromSystemClipboard(includeTextFallback: Boolean): Boolean {
+        val sysClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            ?: return false
+        val clip = sysClipboard.primaryClip ?: return false
+        val uris = mutableListOf<Uri>()
+        val texts = mutableListOf<String>()
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            val uri = item.uri
+            if (uri != null) {
+                uris.add(uri)
+            } else if (includeTextFallback) {
+                val txt = item.coerceToText(context)?.toString()
+                if (!txt.isNullOrBlank()) texts.add(txt)
+            }
+        }
+        if (uris.isNotEmpty()) {
+            onAddAttachments(uris)
+            artifactStatusMsg = if (uris.size == 1) {
+                "Imagen o archivo pegado desde el portapapeles."
+            } else {
+                "${uris.size} archivos pegados desde el portapapeles."
+            }
+            return true
+        }
+        if (includeTextFallback && texts.isNotEmpty()) {
+            val pasted = texts.joinToString("\n")
+            promptText = if (promptText.isBlank()) pasted else "$promptText$pasted"
+            return true
+        }
+        return false
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown &&
+                    (((keyEvent.isCtrlPressed || keyEvent.isMetaPressed) && keyEvent.key == Key.V) ||
+                        keyEvent.key == Key.Paste)
+                ) {
+                    pasteFromSystemClipboard(includeTextFallback = false)
+                } else {
+                    false
+                }
+            }
             .dragAndDropTarget(
                 shouldStartDragAndDrop = { event ->
                     val desc = event.toAndroidDragEvent().clipDescription
@@ -1229,6 +1280,16 @@ fun ResearchScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    (((keyEvent.isCtrlPressed || keyEvent.isMetaPressed) && keyEvent.key == Key.V) ||
+                                        keyEvent.key == Key.Paste)
+                                ) {
+                                    pasteFromSystemClipboard(includeTextFallback = false)
+                                } else {
+                                    false
+                                }
+                            }
                             .testTag("prompt_input")
                     )
 
@@ -1262,6 +1323,21 @@ fun ResearchScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.Image,
                                     contentDescription = "Adjuntar imágenes desde galería"
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (!pasteFromSystemClipboard(includeTextFallback = true)) {
+                                        artifactStatusMsg = "No hay ninguna imagen ni texto en el portapapeles."
+                                    }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("paste_clipboard_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentPaste,
+                                    contentDescription = "Pegar imagen o texto del portapapeles"
                                 )
                             }
                             IconButton(
@@ -1323,7 +1399,7 @@ fun ResearchScreen(
                                     expanded = showBuildMenu,
                                     onDismissRequest = { showBuildMenu = false }
                                 ) {
-                                    ArtifactFormat.entries.forEach { fmt ->
+                                    ArtifactFormat.packageFormats.forEach { fmt ->
                                         DropdownMenuItem(
                                             text = { Text("Crear ${fmt.label} e insertar en chat") },
                                             onClick = {

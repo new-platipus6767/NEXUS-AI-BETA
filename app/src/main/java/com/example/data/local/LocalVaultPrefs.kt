@@ -38,6 +38,8 @@ data class LocalSecurityPrefsSnapshot(
     val hasPerplexityKey: Boolean = false,
     val hasOpenAiKey: Boolean = false,
     val hasAnthropicKey: Boolean = false,
+    val hasCustomGeminiKey: Boolean = false,
+    val hasAiStudioKey: Boolean = false,
     val supabaseUrl: String = "",
     val hasSupabaseKey: Boolean = false,
     val hasStripeKey: Boolean = false
@@ -68,6 +70,8 @@ class LocalVaultPrefs(private val context: Context) {
         fun perplexityKey(uid: String) = stringPreferencesKey("perplexity_key_enc_$uid")
         fun openAiKey(uid: String) = stringPreferencesKey("openai_key_enc_$uid")
         fun anthropicKey(uid: String) = stringPreferencesKey("anthropic_key_enc_$uid")
+        fun customGeminiKey(uid: String) = stringPreferencesKey("custom_gemini_key_enc_$uid")
+        fun aiStudioKey(uid: String) = stringPreferencesKey("ai_studio_key_enc_$uid")
         fun supabaseUrl(uid: String) = stringPreferencesKey("supabase_url_$uid")
         fun supabaseKey(uid: String) = stringPreferencesKey("supabase_key_enc_$uid")
         fun stripeKey(uid: String) = stringPreferencesKey("stripe_key_enc_$uid")
@@ -101,6 +105,8 @@ class LocalVaultPrefs(private val context: Context) {
                 hasPerplexityKey = !prefs[Keys.perplexityKey(uid)].isNullOrBlank(),
                 hasOpenAiKey = !prefs[Keys.openAiKey(uid)].isNullOrBlank(),
                 hasAnthropicKey = !prefs[Keys.anthropicKey(uid)].isNullOrBlank(),
+                hasCustomGeminiKey = !prefs[Keys.customGeminiKey(uid)].isNullOrBlank(),
+                hasAiStudioKey = !prefs[Keys.aiStudioKey(uid)].isNullOrBlank(),
                 supabaseUrl = prefs[Keys.supabaseUrl(uid)] ?: "",
                 hasSupabaseKey = !prefs[Keys.supabaseKey(uid)].isNullOrBlank(),
                 hasStripeKey = !prefs[Keys.stripeKey(uid)].isNullOrBlank()
@@ -222,6 +228,8 @@ class LocalVaultPrefs(private val context: Context) {
                 "perplexity" -> Keys.perplexityKey(uid)
                 "openai" -> Keys.openAiKey(uid)
                 "anthropic" -> Keys.anthropicKey(uid)
+                "gemini_custom" -> Keys.customGeminiKey(uid)
+                "ai_studio" -> Keys.aiStudioKey(uid)
                 "stripe" -> Keys.stripeKey(uid)
                 else -> return@edit
             }
@@ -239,6 +247,8 @@ class LocalVaultPrefs(private val context: Context) {
             "perplexity" -> prefs[Keys.perplexityKey(uid)]
             "openai" -> prefs[Keys.openAiKey(uid)]
             "anthropic" -> prefs[Keys.anthropicKey(uid)]
+            "gemini_custom" -> prefs[Keys.customGeminiKey(uid)]
+            "ai_studio" -> prefs[Keys.aiStudioKey(uid)]
             "stripe" -> prefs[Keys.stripeKey(uid)]
             else -> null
         } ?: return ""
@@ -267,6 +277,8 @@ class LocalVaultPrefs(private val context: Context) {
             it.remove(Keys.perplexityKey(uid))
             it.remove(Keys.openAiKey(uid))
             it.remove(Keys.anthropicKey(uid))
+            it.remove(Keys.customGeminiKey(uid))
+            it.remove(Keys.aiStudioKey(uid))
             it.remove(Keys.supabaseKey(uid))
             it.remove(Keys.stripeKey(uid))
         }

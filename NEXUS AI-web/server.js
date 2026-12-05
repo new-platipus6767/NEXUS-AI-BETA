@@ -79,11 +79,7 @@ async function callGeminiFromServer({ promptText, mode, model, attachments, hist
   }
 
   const targetModel =
-    model === "gemini-3.8-flash-thinking"
-      ? "gemini-2.5-pro"
-      : model === "gemini-3.5-flash-lite"
-      ? "gemini-2.0-flash-lite"
-      : "gemini-2.5-flash";
+    model && /^gemini-[a-z0-9._-]+$/i.test(model) ? model : "gemini-3.5-flash-lite";
 
   const parts = [];
   if (Array.isArray(history) && history.length > 0) {

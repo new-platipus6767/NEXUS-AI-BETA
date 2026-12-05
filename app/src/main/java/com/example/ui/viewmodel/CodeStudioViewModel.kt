@@ -573,6 +573,8 @@ class CodeStudioViewModel(
                 perplexityKey = localPrefs.getExternalAiKey(currentUserId, "perplexity"),
                 openAiKey = localPrefs.getExternalAiKey(currentUserId, "openai"),
                 anthropicKey = localPrefs.getExternalAiKey(currentUserId, "anthropic"),
+                customGeminiKey = localPrefs.getExternalAiKey(currentUserId, "gemini_custom"),
+                aiStudioKey = localPrefs.getExternalAiKey(currentUserId, "ai_studio"),
                 supabaseUrl = prefsSnap.supabaseUrl,
                 supabaseAnonKey = localPrefs.getSupabaseAnonKey(currentUserId),
                 stripeKey = localPrefs.getExternalAiKey(currentUserId, "stripe")

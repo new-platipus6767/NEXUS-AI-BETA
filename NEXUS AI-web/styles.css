@@ -42,6 +42,50 @@ html[data-accent="violet"] { --primary: #7c3aed; --primary-soft: rgba(124, 58, 2
 html[data-accent="emerald"] { --primary: #059669; --primary-soft: rgba(5, 150, 105, 0.15); }
 html[data-accent="rose"] { --primary: #e11d48; --primary-soft: rgba(225, 29, 72, 0.15); }
 html[data-accent="amber"] { --primary: #d97706; --primary-soft: rgba(217, 119, 6, 0.15); }
+html[data-accent="classic"] { --primary: #334155; --primary-soft: rgba(51, 65, 85, 0.15); }
+html[data-theme="dark"][data-accent="classic"] { --primary: #cbd5e1; --on-primary: #0f172a; --primary-soft: rgba(203, 213, 225, 0.18); }
+
+html[data-contrast="high"] {
+  --text: #000000;
+  --text-muted: #1e293b;
+  --border: rgba(15, 23, 42, 0.55);
+  --surface: #ffffff;
+  --surface-strong: #ffffff;
+}
+
+html[data-theme="dark"][data-contrast="high"] {
+  --bg: #000000;
+  --text: #ffffff;
+  --text-muted: #e2e8f0;
+  --border: rgba(255, 255, 255, 0.6);
+  --surface: #0a0a0a;
+  --surface-strong: #000000;
+}
+
+.ms-icon {
+  font-family: "Material Symbols Outlined";
+  font-weight: normal;
+  font-style: normal;
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-smoothing: antialiased;
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 20;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.ms-icon-sm { font-size: 16px; }
+.ms-icon-lg { font-size: 22px; }
+.ms-icon-xl { font-size: 36px; }
 
 * {
   box-sizing: border-box;
@@ -397,6 +441,9 @@ input, textarea, select {
 }
 
 .mode-pill, .sub-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -476,6 +523,50 @@ input, textarea, select {
 .starter-btn:hover {
   border-color: var(--primary);
   transform: translateY(-1px);
+}
+
+.api-key-notice {
+  margin: 6px 16px 0;
+  padding: 10px 14px;
+  border-radius: 18px;
+  background: rgba(37, 99, 235, 0.1);
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.api-key-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.api-key-notice-text strong {
+  color: var(--primary);
+}
+
+.key-status-pill {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.key-status-pill.ready {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.key-status-pill.missing {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(217, 119, 6, 0.3);
 }
 
 .messages-list {
@@ -989,3 +1080,179 @@ html[data-theme="dark"] .liquid-glass-dock::before {
 .tool-card:hover {
   border-color: var(--primary);
 }
+
+.generated-media-card {
+  margin-top: 10px;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-strong);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+.generated-media-card img {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  height: auto;
+  object-fit: contain;
+  background: #f8fafc;
+}
+
+.generated-svg-stage {
+  padding: 12px;
+  background: #ffffff;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  max-width: 440px;
+}
+
+.generated-svg-stage svg {
+  width: 100%;
+  max-width: 380px;
+  height: auto;
+  border-radius: 12px;
+}
+
+.generated-media-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.chip-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.chip-dl-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.chip-dl-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.code-block-details {
+  margin-top: 8px;
+}
+
+.code-block-details > summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 4px 2px;
+  user-select: none;
+}
+
+.dock-item.active .ms-icon {
+  font-variation-settings: "FILL" 1, "wght" 500, "GRAD" 0, "opsz" 24;
+}
+
+.btn-primary-sm, .btn-secondary, .btn-danger-sm, .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.settings-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.settings-card-title h3 {
+  margin: 0;
+}
+
+.settings-card-title .ms-icon {
+  color: var(--primary);
+  font-size: 21px;
+}
+
+.settings-textarea {
+  width: 100%;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  background: var(--surface-strong);
+  color: var(--text);
+  font-size: 0.84rem;
+  resize: vertical;
+  outline: none;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.nexus-switch {
+  position: relative;
+  display: inline-block;
+  width: 46px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.nexus-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.nexus-slider {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  background: rgba(148, 163, 184, 0.35);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+
+.nexus-slider::before {
+  content: "";
+  position: absolute;
+  height: 20px;
+  width: 20px;
+  left: 2px;
+  top: 2px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.2);
+  transition: transform 0.2s ease;
+}
+
+.nexus-switch input:checked + .nexus-slider {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.nexus-switch input:checked + .nexus-slider::before {
+  transform: translateX(20px);
+}
+

@@ -1,6 +1,10 @@
-import { NexusCloud } from "./firebase-cloud.js?v=3";
+import { NexusCloud } from "./firebase-cloud.js?v=15";
 
 const STORAGE_KEY = "nexus_ai_web_state_v2";
+const GEMINI_KEY_STORAGE = "nexus_gemini_api_key";
+const GEMINI_KEY2_STORAGE = "nexus_gemini_api_key_secondary";
+const COMPAT_KEY_STORAGE = "nexus_compat_api_key";
+const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
 const DEFAULT_STUDIO_HTML = `<!DOCTYPE html>
 <html lang="es">
@@ -56,18 +60,44 @@ let cloudUser = null;
 let unsubscribeCloudThreads = null;
 let nodeServerInfo = { available: false, serverAiReady: false, baseUrl: "" };
 
+let activeChatAbortController = null;
+
+function stripThinkingMessages(threads) {
+  if (!Array.isArray(threads)) return [];
+  return threads.map((t) => ({
+    ...t,
+    messages: Array.isArray(t.messages)
+      ? t.messages.filter((m) => m && !String(m.id || "").startsWith("msg_thinking_"))
+      : []
+  }));
+}
+
+function msIconHtml(name, extraClass = "ms-icon-sm") {
+  return `<span class="ms-icon ${extraClass}" aria-hidden="true">${name}</span>`;
+}
+
 function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (_) {}
-  return {
+  const defaults = {
     authenticated: false,
     devMode: false,
     userLabel: "Usuario",
     theme: "light",
     accent: "blue",
     fontScale: 100,
+    highContrast: false,
+    forcedOffline: false,
+    sendOnEnter: true,
+    autoSaveHistory: true,
+    temperature: 0.7,
+    customSystemPrompt: "",
+    autoConvertSvg: true,
+    svgDefaultScale: 2,
+    jpegQuality: 92,
+    alertsEnabled: true,
+    accessPin: "",
+    aiProvider: "auto_keyless",
+    compatBaseUrl: "http://localhost:11434/v1",
+    compatModel: "llama3.2",
     mode: "RESEARCH",
     webSearch: false,
     deepResearch: false,
@@ -76,12 +106,139 @@ function loadState() {
     threads: [],
     activeThreadId: null
   };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.threads)) {
+        parsed.threads = stripThinkingMessages(parsed.threads);
+      }
+      return { ...defaults, ...parsed };
+    }
+  } catch (_) {}
+  return defaults;
 }
 
 function saveStateLocal() {
+  const cleanThreads = state.autoSaveHistory === false ? [] : stripThinkingMessages(state.threads);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const serializable = {
+      ...state,
+      threads: cleanThreads
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
+  } catch (_) {
+    // Fallback if large generated PNG/JPEG data URLs hit browser localStorage quota
+    try {
+      const compactThreads = cleanThreads.map((t, tIdx) => ({
+        ...t,
+        messages: (t.messages || []).map((m, mIdx, arr) => {
+          const keepHeavy = tIdx === 0 && mIdx >= arr.length - 4;
+          if (keepHeavy) return m;
+          const compactMsg = { ...m };
+          if (Array.isArray(compactMsg.generatedImages)) {
+            compactMsg.generatedImages = compactMsg.generatedImages.map((img) => ({
+              mimeType: img.mimeType,
+              svgCode: img.svgCode,
+              autoConvertedFromSvg: img.autoConvertedFromSvg
+            }));
+          }
+          if (Array.isArray(compactMsg.attachments)) {
+            compactMsg.attachments = compactMsg.attachments.map((att) => ({
+              name: att.name,
+              type: att.type,
+              isSvgConverted: att.isSvgConverted,
+              originalSvgName: att.originalSvgName
+            }));
+          }
+          return compactMsg;
+        })
+      }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, threads: compactThreads }));
+    } catch (_) {}
+  }
+}
+
+function getStoredGeminiApiKey() {
+  try {
+    return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+function setStoredGeminiApiKey(key) {
+  try {
+    const clean = (key || "").trim();
+    if (clean) {
+      localStorage.setItem(GEMINI_KEY_STORAGE, clean);
+    } else {
+      localStorage.removeItem(GEMINI_KEY_STORAGE);
+    }
   } catch (_) {}
+}
+
+function getStoredSecondaryApiKey() {
+  try {
+    return (localStorage.getItem(GEMINI_KEY2_STORAGE) || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+function setStoredSecondaryApiKey(key) {
+  try {
+    const clean = (key || "").trim();
+    if (clean) {
+      localStorage.setItem(GEMINI_KEY2_STORAGE, clean);
+    } else {
+      localStorage.removeItem(GEMINI_KEY2_STORAGE);
+    }
+  } catch (_) {}
+}
+
+function getStoredCompatApiKey() {
+  try {
+    return (localStorage.getItem(COMPAT_KEY_STORAGE) || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+function setStoredCompatApiKey(key) {
+  try {
+    const clean = (key || "").trim();
+    if (clean) {
+      localStorage.setItem(COMPAT_KEY_STORAGE, clean);
+    } else {
+      localStorage.removeItem(COMPAT_KEY_STORAGE);
+    }
+  } catch (_) {}
+}
+
+function getGeminiApiBaseUrl() {
+  const custom = (state.geminiEndpoint || "").trim().replace(/\/+$/, "");
+  if (custom && /^https?:\/\//i.test(custom)) return custom;
+  return DEFAULT_GEMINI_BASE_URL;
+}
+
+function getConfiguredApiKeys({ forImage = false } = {}) {
+  const k1 = getStoredGeminiApiKey();
+  const k2 = getStoredSecondaryApiKey();
+  const priority = state.keyPriority || "primary_first";
+  let ordered;
+  if (priority === "secondary_first") {
+    ordered = [k2, k1];
+  } else if (priority === "secondary_for_images" && forImage) {
+    ordered = [k2, k1];
+  } else {
+    ordered = [k1, k2];
+  }
+  return ordered.filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+}
+
+function hasAnyGeminiApiKey() {
+  return getConfiguredApiKeys().length > 0;
 }
 
 // DOM refs
@@ -106,6 +263,20 @@ const livePreviewFrame = document.getElementById("live-preview-frame");
 const libraryList = document.getElementById("library-threads-list");
 const toolsModal = document.getElementById("tools-modal");
 const serverUrlInput = document.getElementById("server-url-input");
+const apiKeyNotice = document.getElementById("api-key-notice");
+const geminiApiKeyInput = document.getElementById("gemini-api-key-input");
+const geminiKeyStatus = document.getElementById("gemini-key-status");
+const btnClearGeminiKey = document.getElementById("btn-clear-gemini-key");
+const geminiApiKey2Input = document.getElementById("gemini-api-key2-input");
+const geminiKey2Status = document.getElementById("gemini-key2-status");
+const btnClearGeminiKey2 = document.getElementById("btn-clear-gemini-key2");
+const geminiKeyPrioritySelect = document.getElementById("gemini-key-priority");
+const geminiEndpointInput = document.getElementById("gemini-endpoint-input");
+const aiProviderSelect = document.getElementById("ai-provider-select");
+const compatProviderBox = document.getElementById("compat-provider-box");
+const compatBaseUrlInput = document.getElementById("compat-base-url");
+const compatModelInput = document.getElementById("compat-model-input");
+const compatApiKeyInput = document.getElementById("compat-api-key-input");
 
 const STARTERS_BY_MODE = {
   RESEARCH: [
@@ -130,7 +301,6 @@ const STARTERS_BY_MODE = {
 function getServerBaseUrl() {
   const custom = (state.serverUrl || "").trim().replace(/\/+$/, "");
   if (custom) return custom;
-  // Same-origin if running over http/https (works automatically with node server.js)
   if (window.location.protocol.startsWith("http")) {
     return window.location.origin;
   }
@@ -197,49 +367,189 @@ async function pushThreadToNodeServer(thread) {
   } catch (_) {}
 }
 
-function updateSyncStatusUi() {
-  if (cloudUser) {
-    syncBadge.textContent = "☁️ Cloud Firestore";
-    syncBadge.className = "status-badge online";
-    googleAccountLabel.textContent = `Google: ${cloudUser.email || cloudUser.displayName}`;
-    cloudStatusDetail.textContent =
-      "Conectado a Firebase Cloud Firestore y Firebase AI Logic. Tus datos se guardan en el servidor y se sincronizan con la APK.";
-    librarySyncSubtitle.textContent = "Sincronizado en tiempo real con Firebase Cloud Firestore.";
-    document.getElementById("btn-connect-google").textContent = "Conectado ✓";
-  } else if (nodeServerInfo.available) {
-    syncBadge.textContent = "🖥️ Servidor Node";
-    syncBadge.className = "status-badge online";
-    googleAccountLabel.textContent = "Sin cuenta Google (usando servidor Node)";
-    cloudStatusDetail.textContent = `Conectado al servidor backend (${nodeServerInfo.baseUrl}). Los chats y proyectos se guardan en el servidor.`;
-    librarySyncSubtitle.textContent = "Guardado en el servidor backend.";
-    document.getElementById("btn-connect-google").textContent = "Conectar con Google";
-  } else {
-    syncBadge.textContent = "☁️ Firebase AI";
-    syncBadge.className = "status-badge online";
-    googleAccountLabel.textContent = "Modo Dev (inicia con Google para guardar en Cloud)";
-    cloudStatusDetail.textContent =
-      "Inicia sesión con Google para guardar tus chats y código en Firebase Cloud Firestore, o ejecuta node server.js para almacenamiento en servidor propio.";
-    librarySyncSubtitle.textContent =
-      "Conecta Google para guardar en Cloud Firestore (actualmente caché local).";
-    document.getElementById("btn-connect-google").textContent = "Conectar con Google";
+function updateApiKeyUi() {
+  const savedKey = getStoredGeminiApiKey();
+  const savedKey2 = getStoredSecondaryApiKey();
+  const savedCompatKey = getStoredCompatApiKey();
+  const hasKey = Boolean(savedKey);
+  const hasKey2 = Boolean(savedKey2);
+  const hasAny = hasKey || hasKey2;
+  const provider = state.aiProvider || "auto_keyless";
+
+  if (geminiApiKeyInput && geminiApiKeyInput.value !== savedKey) {
+    geminiApiKeyInput.value = savedKey;
+  }
+  if (geminiApiKey2Input && geminiApiKey2Input.value !== savedKey2) {
+    geminiApiKey2Input.value = savedKey2;
+  }
+  if (geminiKeyPrioritySelect) {
+    geminiKeyPrioritySelect.value = state.keyPriority || "primary_first";
+  }
+  if (geminiEndpointInput && geminiEndpointInput.value !== (state.geminiEndpoint || "")) {
+    geminiEndpointInput.value = state.geminiEndpoint || "";
+  }
+  if (aiProviderSelect) {
+    aiProviderSelect.value = provider;
+  }
+  if (compatProviderBox) {
+    compatProviderBox.classList.toggle("hidden", provider !== "openai_compat");
+  }
+  if (compatBaseUrlInput && compatBaseUrlInput.value !== (state.compatBaseUrl || "http://localhost:11434/v1")) {
+    compatBaseUrlInput.value = state.compatBaseUrl || "http://localhost:11434/v1";
+  }
+  if (compatModelInput && compatModelInput.value !== (state.compatModel || "llama3.2")) {
+    compatModelInput.value = state.compatModel || "llama3.2";
+  }
+  if (compatApiKeyInput && compatApiKeyInput.value !== savedCompatKey) {
+    compatApiKeyInput.value = savedCompatKey;
+  }
+
+  if (apiKeyNotice) {
+    const needsGeminiNotice = provider === "gemini" && !hasAny && !nodeServerInfo.serverAiReady;
+    apiKeyNotice.classList.toggle("hidden", !needsGeminiNotice);
+  }
+  const cloudSuffix = cloudUser ? " · En cuenta Google" : " · Local";
+  if (geminiKeyStatus) {
+    geminiKeyStatus.textContent = hasKey
+      ? `AI Studio guardada (${savedKey.slice(0, 6)}••••)${cloudSuffix}`
+      : "Sin API Key de AI Studio";
+    geminiKeyStatus.className = `key-status-pill ${hasKey ? "ready" : "missing"}`;
+  }
+  if (btnClearGeminiKey) {
+    btnClearGeminiKey.classList.toggle("hidden", !hasKey);
+  }
+  if (geminiKey2Status) {
+    geminiKey2Status.textContent = hasKey2
+      ? `Gemini guardada (${savedKey2.slice(0, 6)}••••)${cloudSuffix}`
+      : "Sin API Key de Gemini";
+    geminiKey2Status.className = `key-status-pill ${hasKey2 ? "ready" : "missing"}`;
+  }
+  if (btnClearGeminiKey2) {
+    btnClearGeminiKey2.classList.toggle("hidden", !hasKey2);
   }
 }
 
+function getActiveEngineLabel() {
+  const provider = state.aiProvider || "auto_keyless";
+  const hasKey = hasAnyGeminiApiKey();
+  if (provider === "browser_local") return { icon: "memory", label: "IA Local" };
+  if (provider === "openai_compat") return { icon: "hub", label: "OpenAI / Ollama" };
+  if (provider === "keyless_free") return { icon: "auto_awesome", label: "IA Sin Key" };
+  if (provider === "gemini") {
+    return hasKey
+      ? { icon: "auto_awesome", label: "Gemini Directo" }
+      : { icon: "key", label: "Falta Key Gemini" };
+  }
+  return hasKey
+    ? { icon: "auto_awesome", label: "Gemini Directo" }
+    : { icon: "auto_awesome", label: "IA Sin Key" };
+}
+
+function updateSyncStatusUi() {
+  updateApiKeyUi();
+  const hasKey = hasAnyGeminiApiKey();
+  const engine = getActiveEngineLabel();
+  const summaryEl = document.getElementById("settings-account-summary");
+  if (state.forcedOffline) {
+    syncBadge.innerHTML = `${msIconHtml("cloud_off")}<span>Modo Offline</span>`;
+    syncBadge.className = "status-badge online";
+    googleAccountLabel.textContent = "Sin conexión forzada (trabajando solo en local)";
+    cloudStatusDetail.textContent = "El modo sin conexión está activado. No se envían peticiones externas.";
+    librarySyncSubtitle.textContent = "Modo Offline: guardado localmente en tu navegador.";
+    document.getElementById("btn-connect-google").textContent = "Modo Offline activo";
+  } else if (cloudUser) {
+    syncBadge.innerHTML = `${msIconHtml("cloud_done")}<span>Cloud + ${engine.label}</span>`;
+    syncBadge.className = "status-badge online";
+    googleAccountLabel.textContent = `Google: ${cloudUser.email || cloudUser.displayName}`;
+    cloudStatusDetail.textContent =
+      "Conectado a Cloud Firestore para sincronizar tus chats y proyectos. El motor de IA funciona sin API Key o con tu clave opcional.";
+    librarySyncSubtitle.textContent = "Sincronizado en tiempo real con Firebase Cloud Firestore.";
+    document.getElementById("btn-connect-google").textContent = "Conectado";
+  } else if (nodeServerInfo.available) {
+    syncBadge.innerHTML = `${msIconHtml("dns")}<span>Servidor Node</span>`;
+    syncBadge.className = "status-badge online";
+    googleAccountLabel.textContent = "Sin cuenta Google (usando servidor Node)";
+    cloudStatusDetail.textContent = `Conectado al servidor backend (${nodeServerInfo.baseUrl}).`;
+    librarySyncSubtitle.textContent = "Guardado en el servidor backend.";
+    document.getElementById("btn-connect-google").textContent = "Conectar con Google";
+  } else {
+    syncBadge.innerHTML = `${msIconHtml(engine.icon)}<span>${engine.label}</span>`;
+    syncBadge.className = "status-badge online";
+    googleAccountLabel.textContent = hasKey
+      ? "Modo local · Gemini Key activa (opcional: conecta Google para Cloud)"
+      : "IA gratuita integrada lista sin API Key (opcional: conecta Google para Cloud)";
+    cloudStatusDetail.textContent =
+      "Tus chats se guardan en localStorage. La IA responde directamente sin clave de Gemini ni Google AI Studio.";
+    librarySyncSubtitle.textContent = "Guardado localmente en tu navegador.";
+    document.getElementById("btn-connect-google").textContent = "Conectar con Google";
+  }
+  if (summaryEl) {
+    summaryEl.textContent = cloudUser
+      ? `Cuenta conectada: ${cloudUser.email || cloudUser.displayName} · Motor: ${engine.label}`
+      : `Modo Local activo · Motor: ${engine.label} · Guardado en este navegador.`;
+  }
+}
+
+function getEffectiveThemeMode() {
+  if (state.theme === "system") {
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return state.theme || "light";
+}
+
 function applyTheme() {
-  document.documentElement.setAttribute("data-theme", state.theme || "light");
+  document.documentElement.setAttribute("data-theme", getEffectiveThemeMode());
   document.documentElement.setAttribute("data-accent", state.accent || "blue");
+  document.documentElement.setAttribute("data-contrast", state.highContrast ? "high" : "normal");
   document.documentElement.style.setProperty("--font-scale", ((state.fontScale || 100) / 100).toString());
 
   document.querySelectorAll("[data-theme-set]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.themeSet === state.theme);
+    b.classList.toggle("active", b.dataset.themeSet === (state.theme || "light"));
   });
   document.querySelectorAll("[data-accent-set]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.accentSet === state.accent);
+    b.classList.toggle("active", b.dataset.accentSet === (state.accent || "blue"));
   });
+  document.querySelectorAll(".font-preset-btn").forEach((b) => {
+    b.classList.toggle("active", Math.abs(Number(b.dataset.fontPreset) - (state.fontScale || 100)) < 5);
+  });
+
   const range = document.getElementById("font-scale-range");
   const val = document.getElementById("font-scale-val");
   if (range) range.value = state.fontScale || 100;
   if (val) val.textContent = `${state.fontScale || 100}%`;
+
+  const syncSettingsInputs = () => {
+    const chkOffline = document.getElementById("toggle-forced-offline");
+    const chkEnter = document.getElementById("toggle-send-on-enter");
+    const chkAutoSave = document.getElementById("toggle-autosave-history");
+    const chkHighContrast = document.getElementById("toggle-high-contrast");
+    const chkAutoSvg = document.getElementById("toggle-auto-svg");
+    const chkAlerts = document.getElementById("toggle-alerts-enabled");
+    const tempRange = document.getElementById("temperature-range");
+    const tempVal = document.getElementById("temp-val");
+    const sysPromptEl = document.getElementById("custom-system-prompt");
+    const svgScaleEl = document.getElementById("settings-svg-scale");
+    const modalScaleEl = document.getElementById("svg-conv-scale");
+    const jpegRange = document.getElementById("jpeg-quality-range");
+    const jpegVal = document.getElementById("jpeg-quality-val");
+
+    if (chkOffline) chkOffline.checked = Boolean(state.forcedOffline);
+    if (chkEnter) chkEnter.checked = state.sendOnEnter !== false;
+    if (chkAutoSave) chkAutoSave.checked = state.autoSaveHistory !== false;
+    if (chkHighContrast) chkHighContrast.checked = Boolean(state.highContrast);
+    if (chkAutoSvg) chkAutoSvg.checked = state.autoConvertSvg !== false;
+    if (chkAlerts) chkAlerts.checked = state.alertsEnabled !== false;
+    if (tempRange) tempRange.value = Math.round((Number(state.temperature ?? 0.7)) * 10);
+    if (tempVal) tempVal.textContent = (Number(state.temperature ?? 0.7)).toFixed(1);
+    if (sysPromptEl && sysPromptEl.value !== (state.customSystemPrompt || "")) {
+      sysPromptEl.value = state.customSystemPrompt || "";
+    }
+    if (svgScaleEl) svgScaleEl.value = String(state.svgDefaultScale || 2);
+    if (modalScaleEl) modalScaleEl.value = String(state.svgDefaultScale || 2);
+    if (jpegRange) jpegRange.value = Number(state.jpegQuality || 92);
+    if (jpegVal) jpegVal.textContent = `${Number(state.jpegQuality || 92)}%`;
+  };
+  syncSettingsInputs();
 }
 
 function syncAuthView() {
@@ -269,7 +579,7 @@ function ensureThread(firstPrompt) {
       id: `thr_${Date.now()}`,
       title: (firstPrompt || "Nueva conversación").slice(0, 60),
       mode: state.mode || "RESEARCH",
-      modelName: document.getElementById("model-select")?.value || "gemini-3.8-flash",
+      modelName: document.getElementById("model-select")?.value || "gemini-3.5-flash-lite",
       updatedAt: new Date().toLocaleString(),
       messages: []
     };
@@ -302,6 +612,15 @@ function renderStarters() {
   });
 }
 
+function triggerDownloadDataUrl(dataUrl, filename) {
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 function renderAttachments() {
   if (pendingAttachments.length === 0) {
     attachmentsStrip.classList.add("hidden");
@@ -323,12 +642,38 @@ function renderAttachments() {
     nameSpan.textContent = att.name;
     chip.appendChild(nameSpan);
 
+    if (att.isSvgConverted && att.dataUrl) {
+      const badge = document.createElement("span");
+      badge.className = "chip-badge";
+      badge.textContent = "SVG→PNG/JPG";
+      chip.appendChild(badge);
+
+      const baseName = (att.originalSvgName || att.name || "imagen").replace(/\.(svg|png|jpe?g)$/i, "");
+      const dlPng = document.createElement("button");
+      dlPng.type = "button";
+      dlPng.className = "chip-dl-btn";
+      dlPng.title = "Descargar PNG convertido";
+      dlPng.innerHTML = `${msIconHtml("download")}<span>PNG</span>`;
+      dlPng.addEventListener("click", () => triggerDownloadDataUrl(att.dataUrl, `${baseName}.png`));
+      chip.appendChild(dlPng);
+
+      if (att.jpgDataUrl) {
+        const dlJpg = document.createElement("button");
+        dlJpg.type = "button";
+        dlJpg.className = "chip-dl-btn";
+        dlJpg.title = "Descargar JPEG convertido";
+        dlJpg.innerHTML = `${msIconHtml("download")}<span>JPG</span>`;
+        dlJpg.addEventListener("click", () => triggerDownloadDataUrl(att.jpgDataUrl, `${baseName}.jpg`));
+        chip.appendChild(dlJpg);
+      }
+    }
+
     const rm = document.createElement("button");
     rm.type = "button";
     rm.className = "icon-btn-sm";
     rm.style.width = "22px";
     rm.style.height = "22px";
-    rm.textContent = "✕";
+    rm.innerHTML = msIconHtml("close");
     rm.addEventListener("click", () => {
       pendingAttachments.splice(idx, 1);
       renderAttachments();
@@ -378,11 +723,76 @@ function renderMessages() {
         } else {
           const pill = document.createElement("span");
           pill.className = "msg-file-pill";
-          pill.textContent = `📎 ${att.name}`;
+          pill.innerHTML = `${msIconHtml("attach_file")}<span>${escapeHtml(att.name)}</span>`;
           attWrap.appendChild(pill);
         }
       });
       bubble.appendChild(attWrap);
+    }
+
+    const renderedSvgCodes = [];
+    if (Array.isArray(msg.generatedImages) && msg.generatedImages.length > 0) {
+      msg.generatedImages.forEach((imgItem, idx) => {
+        if (!imgItem?.dataUrl) return;
+        if (imgItem.svgCode) renderedSvgCodes.push(imgItem.svgCode.trim());
+        const mediaCard = document.createElement("div");
+        mediaCard.className = "generated-media-card";
+        const img = document.createElement("img");
+        img.src = imgItem.dataUrl;
+        img.alt = `Imagen generada ${idx + 1}`;
+        mediaCard.appendChild(img);
+
+        const footer = document.createElement("div");
+        footer.className = "generated-media-footer";
+        const label = imgItem.autoConvertedFromSvg
+          ? `${msg.modelUsed || "Gemini"} · SVG→PNG/JPG`
+          : (msg.modelUsed || "Gemini Image");
+        footer.innerHTML = `<span>${escapeHtml(label)}</span>`;
+
+        const btnGroup = document.createElement("div");
+        btnGroup.style.display = "flex";
+        btnGroup.style.gap = "6px";
+        btnGroup.style.flexWrap = "wrap";
+
+        const dlPngBtn = document.createElement("button");
+        dlPngBtn.type = "button";
+        dlPngBtn.className = "btn-primary-sm";
+        dlPngBtn.innerHTML = `${msIconHtml("download")}<span>PNG</span>`;
+        dlPngBtn.addEventListener("click", () => {
+          downloadDataUrlAsFormat(imgItem.dataUrl, "image/png", "png");
+        });
+        btnGroup.appendChild(dlPngBtn);
+
+        const dlJpgBtn = document.createElement("button");
+        dlJpgBtn.type = "button";
+        dlJpgBtn.className = "btn-primary-sm";
+        dlJpgBtn.innerHTML = `${msIconHtml("download")}<span>JPG</span>`;
+        dlJpgBtn.addEventListener("click", () => {
+          if (imgItem.jpgDataUrl) {
+            triggerDownloadDataUrl(imgItem.jpgDataUrl, `nexus_imagen_${Date.now()}.jpg`);
+          } else {
+            downloadDataUrlAsFormat(imgItem.dataUrl, "image/jpeg", "jpg");
+          }
+        });
+        btnGroup.appendChild(dlJpgBtn);
+
+        if (imgItem.svgCode) {
+          const dlSvgBtn = document.createElement("button");
+          dlSvgBtn.type = "button";
+          dlSvgBtn.className = "btn-secondary";
+          dlSvgBtn.style.padding = "4px 10px";
+          dlSvgBtn.style.fontSize = "0.78rem";
+          dlSvgBtn.innerHTML = `${msIconHtml("download")}<span>SVG</span>`;
+          dlSvgBtn.addEventListener("click", () => {
+            downloadFile(`nexus_imagen_${Date.now()}.svg`, imgItem.svgCode, "image/svg+xml");
+          });
+          btnGroup.appendChild(dlSvgBtn);
+        }
+
+        footer.appendChild(btnGroup);
+        mediaCard.appendChild(footer);
+        bubble.appendChild(mediaCard);
+      });
     }
 
     const codeRegex = /```(\w+)?\n([\s\S]*?)```/g;
@@ -393,8 +803,77 @@ function renderMessages() {
       if (match.index > lastIdx) {
         bubble.appendChild(document.createTextNode(content.slice(lastIdx, match.index)));
       }
-      const lang = match[1] || "html";
+      const lang = (match[1] || "html").toLowerCase();
       const code = match[2];
+      const isSvgBlock = lang === "svg" && code.includes("<svg");
+      let hasRasterCardForSvg = false;
+
+      if (isSvgBlock) {
+        hasRasterCardForSvg = renderedSvgCodes.length > 0;
+        if (!hasRasterCardForSvg) {
+          const mediaCard = document.createElement("div");
+          mediaCard.className = "generated-media-card";
+          const stage = document.createElement("div");
+          stage.className = "generated-svg-stage";
+          try {
+            const doc = new DOMParser().parseFromString(code, "image/svg+xml");
+            const svgEl = doc.querySelector("svg");
+            if (svgEl && !doc.querySelector("parsererror")) {
+              svgEl.querySelectorAll("script, foreignObject").forEach((n) => n.remove());
+              svgEl.querySelectorAll("*").forEach((el) => {
+                [...el.attributes].forEach((attr) => {
+                  if (attr.name.toLowerCase().startsWith("on")) {
+                    el.removeAttribute(attr.name);
+                  }
+                });
+              });
+              stage.appendChild(document.importNode(svgEl, true));
+            }
+          } catch (_) {}
+
+          if (stage.children.length > 0) {
+            hasRasterCardForSvg = true;
+            mediaCard.appendChild(stage);
+            const footer = document.createElement("div");
+            footer.className = "generated-media-footer";
+            footer.innerHTML = "<span>SVG→PNG/JPG automático</span>";
+            const btnGroup = document.createElement("div");
+            btnGroup.style.display = "flex";
+            btnGroup.style.gap = "6px";
+            btnGroup.style.flexWrap = "wrap";
+
+            const dlPngBtn = document.createElement("button");
+            dlPngBtn.type = "button";
+            dlPngBtn.className = "btn-primary-sm";
+            dlPngBtn.innerHTML = `${msIconHtml("download")}<span>PNG</span>`;
+            dlPngBtn.addEventListener("click", () => downloadSvgAsRaster(code, "image/png", "png"));
+
+            const dlJpgBtn = document.createElement("button");
+            dlJpgBtn.type = "button";
+            dlJpgBtn.className = "btn-primary-sm";
+            dlJpgBtn.innerHTML = `${msIconHtml("download")}<span>JPG</span>`;
+            dlJpgBtn.addEventListener("click", () => downloadSvgAsRaster(code, "image/jpeg", "jpg"));
+
+            const dlSvgBtn = document.createElement("button");
+            dlSvgBtn.type = "button";
+            dlSvgBtn.className = "btn-secondary";
+            dlSvgBtn.style.padding = "4px 10px";
+            dlSvgBtn.style.fontSize = "0.78rem";
+            dlSvgBtn.innerHTML = `${msIconHtml("download")}<span>SVG</span>`;
+            dlSvgBtn.addEventListener("click", () => {
+              downloadFile(`nexus_imagen_${Date.now()}.svg`, code, "image/svg+xml");
+            });
+
+            btnGroup.appendChild(dlPngBtn);
+            btnGroup.appendChild(dlJpgBtn);
+            btnGroup.appendChild(dlSvgBtn);
+            footer.appendChild(btnGroup);
+            mediaCard.appendChild(footer);
+            bubble.appendChild(mediaCard);
+          }
+        }
+      }
+
       const card = document.createElement("div");
       card.className = "code-block-card";
 
@@ -407,8 +886,10 @@ function renderMessages() {
       openBtn.className = "btn-primary-sm";
       openBtn.textContent = "Abrir en Studio";
       openBtn.addEventListener("click", () => {
-        state.studioCode = code;
-        codeEditorTextarea.value = code;
+        state.studioCode = lang === "svg"
+          ? `<!DOCTYPE html><html lang="es"><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#f8fafc;">${code}</body></html>`
+          : code;
+        codeEditorTextarea.value = state.studioCode;
         saveStateLocal();
         switchTab("view-studio");
         updateStudioPreview();
@@ -419,11 +900,54 @@ function renderMessages() {
       pre.textContent = code;
       card.appendChild(header);
       card.appendChild(pre);
-      bubble.appendChild(card);
+
+      if (isSvgBlock && hasRasterCardForSvg) {
+        const details = document.createElement("details");
+        details.className = "code-block-details";
+        const summary = document.createElement("summary");
+        summary.textContent = "Ver código SVG";
+        details.appendChild(summary);
+        details.appendChild(card);
+        bubble.appendChild(details);
+      } else {
+        bubble.appendChild(card);
+      }
       lastIdx = match.index + match[0].length;
     }
     if (lastIdx < content.length) {
       bubble.appendChild(document.createTextNode(content.slice(lastIdx)));
+    }
+
+    if (msg.needsApiKey) {
+      const btnWrap = document.createElement("div");
+      btnWrap.style.marginTop = "10px";
+      const goBtn = document.createElement("button");
+      goBtn.type = "button";
+      goBtn.className = "btn-primary-sm";
+      goBtn.innerHTML = `${msIconHtml("key")}<span>Pegar API Key en Ajustes</span>`;
+      goBtn.addEventListener("click", openSettingsForApiKey);
+      btnWrap.appendChild(goBtn);
+      bubble.appendChild(btnWrap);
+    }
+
+    if (String(msg.id || "").startsWith("msg_thinking_")) {
+      const cancelWrap = document.createElement("div");
+      cancelWrap.style.marginTop = "8px";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn-secondary";
+      cancelBtn.style.padding = "4px 10px";
+      cancelBtn.style.fontSize = "0.78rem";
+      cancelBtn.innerHTML = `${msIconHtml("close")}<span>Cancelar</span>`;
+      cancelBtn.addEventListener("click", () => {
+        if (activeChatAbortController) {
+          activeChatAbortController.abort("USER_CANCELLED");
+        } else {
+          replaceThinkingMessage(thread.id, msg.id, null);
+        }
+      });
+      cancelWrap.appendChild(cancelBtn);
+      bubble.appendChild(cancelWrap);
     }
 
     row.appendChild(bubble);
@@ -448,7 +972,7 @@ function renderLibrary() {
     const card = document.createElement("div");
     card.className = "thread-card";
     const count = thr.messages?.length ?? thr.messageCount ?? 0;
-    const cloudTag = thr.fromCloud ? " · ☁️ Cloud" : nodeServerInfo.available ? " · 🖥️ Servidor" : "";
+    const cloudTag = thr.fromCloud ? " · Cloud" : nodeServerInfo.available ? " · Servidor" : "";
     card.innerHTML = `<strong>${escapeHtml(thr.title)}</strong><p class="muted-text">${count} mensajes · ${escapeHtml(
       thr.updatedAt || ""
     )}${cloudTag}</p>`;
@@ -475,40 +999,1558 @@ function escapeHtml(str) {
   );
 }
 
-async function queryServerOrFirebaseAi(promptText, attachments, history) {
-  const modelId = document.getElementById("model-select").value || "gemini-3.8-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const FALLBACK_GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3-flash",
+  "gemini-3.8-flash",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash"
+];
+const FALLBACK_IMAGE_MODELS = [
+  "gemini-2.5-flash-image",
+  "gemini-2.0-flash-exp-image-generation",
+  "gemini-3.1-flash-image-preview",
+  "gemini-nano-banana-2.1"
+];
 
-  // 1. Try dedicated Node server AI proxy if available and configured
-  if (nodeServerInfo.available && nodeServerInfo.serverAiReady) {
-    const res = await fetch(`${nodeServerInfo.baseUrl}/api/ai/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        promptText,
-        mode: state.mode,
-        model: modelId,
-        attachments,
-        history
-      })
+let cachedAvailableModels = [];
+let cachedImageModels = [];
+const rasterQuotaZeroKeys = new Set();
+
+function isImageOnlyModelId(id) {
+  return /nano-banana|image|imagen/i.test(id || "");
+}
+
+function extractSvgCodeBlocks(text) {
+  const results = [];
+  const fenced = /```svg\s*\n([\s\S]*?)```/gi;
+  let match;
+  while ((match = fenced.exec(text || "")) !== null) {
+    if (match[1] && match[1].includes("<svg")) {
+      results.push(match[1].trim());
+    }
+  }
+  if (results.length === 0) {
+    const inline = /<svg\b[^>]*>[\s\S]*?<\/svg>/gi;
+    while ((match = inline.exec(text || "")) !== null) {
+      results.push(match[0].trim());
+    }
+  }
+  return results;
+}
+
+function sanitizeSvgMarkup(svgCode, { scale = 2 } = {}) {
+  const trimmed = String(svgCode || "").trim();
+  const svgStart = trimmed.search(/<svg[\s>]/i);
+  const rawSvg = svgStart >= 0 ? trimmed.slice(svgStart) : trimmed;
+  const doc = new DOMParser().parseFromString(rawSvg, "image/svg+xml");
+  const svgEl = doc.querySelector("svg");
+  if (!svgEl || doc.querySelector("parsererror")) return null;
+
+  svgEl.querySelectorAll("script, foreignObject").forEach((n) => n.remove());
+  svgEl.querySelectorAll("*").forEach((el) => {
+    [...el.attributes].forEach((attr) => {
+      const n = attr.name.toLowerCase();
+      if (n.startsWith("on")) el.removeAttribute(attr.name);
+      if ((n === "href" || n === "xlink:href") && /^\s*javascript:/i.test(attr.value || "")) {
+        el.removeAttribute(attr.name);
+      }
     });
+  });
+
+  if (!svgEl.getAttribute("xmlns")) {
+    svgEl.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  }
+
+  const vb = (svgEl.getAttribute("viewBox") || "")
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  const attrW = parseFloat(svgEl.getAttribute("width") || "");
+  const attrH = parseFloat(svgEl.getAttribute("height") || "");
+
+  let baseW = vb.length === 4 && vb[2] > 0 ? vb[2] : Number.isFinite(attrW) && attrW > 0 ? attrW : 800;
+  let baseH = vb.length === 4 && vb[3] > 0 ? vb[3] : Number.isFinite(attrH) && attrH > 0 ? attrH : 500;
+
+  if (vb.length !== 4 || !(vb[2] > 0 && vb[3] > 0)) {
+    svgEl.setAttribute("viewBox", `0 0 ${baseW} ${baseH}`);
+  }
+
+  const safeScale = Math.max(1, Math.min(4, Number(scale) || 2));
+  let width = Math.round(baseW * safeScale);
+  let height = Math.round(baseH * safeScale);
+  const maxDim = 4096;
+  if (width > maxDim || height > maxDim) {
+    const ratio = maxDim / Math.max(width, height);
+    width = Math.max(1, Math.round(width * ratio));
+    height = Math.max(1, Math.round(height * ratio));
+  }
+
+  svgEl.setAttribute("width", String(width));
+  svgEl.setAttribute("height", String(height));
+
+  const cleanSvg = new XMLSerializer().serializeToString(svgEl);
+  return { cleanSvg, width, height };
+}
+
+function convertSvgToRaster(svgCode, { scale = 2, quality = 0.92 } = {}) {
+  return new Promise((resolve) => {
+    try {
+      const prepared = sanitizeSvgMarkup(svgCode, { scale });
+      if (!prepared) {
+        resolve(null);
+        return;
+      }
+      const { cleanSvg, width, height } = prepared;
+      const svgBlob = new Blob([cleanSvg], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(svgBlob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          ctx.clearRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const pngDataUrl = canvas.toDataURL("image/png");
+
+          ctx.globalCompositeOperation = "destination-over";
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, width, height);
+          ctx.globalCompositeOperation = "source-over";
+          const jpgDataUrl = canvas.toDataURL("image/jpeg", quality);
+
+          URL.revokeObjectURL(url);
+          resolve({ pngDataUrl, jpgDataUrl, width, height, cleanSvg });
+        } catch (_) {
+          URL.revokeObjectURL(url);
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+async function convertBlobToPngAndJpg(blob) {
+  return new Promise((resolve) => {
+    try {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const width = img.naturalWidth || 1024;
+          const height = img.naturalHeight || 1024;
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, width, height);
+          const pngDataUrl = canvas.toDataURL("image/png");
+          const quality = Number(state.jpegQuality || 92) / 100;
+          const jpgDataUrl = canvas.toDataURL("image/jpeg", quality);
+          URL.revokeObjectURL(url);
+          resolve({ pngDataUrl, jpgDataUrl, width, height });
+        } catch (_) {
+          URL.revokeObjectURL(url);
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+function downloadDataUrlAsFormat(dataUrl, mimeType = "image/png", ext = "png", baseName = "") {
+  const stamp = baseName ? baseName.replace(/\.[a-z0-9]+$/i, "") : `nexus_imagen_${Date.now()}`;
+  const isTargetPng = mimeType === "image/png" && dataUrl.startsWith("data:image/png");
+  const isTargetJpg = mimeType === "image/jpeg" && dataUrl.startsWith("data:image/jpeg");
+  if (isTargetPng || isTargetJpg) {
+    triggerDownloadDataUrl(dataUrl, `${stamp}.${ext}`);
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth || 1024;
+    canvas.height = img.naturalHeight || 1024;
+    const ctx = canvas.getContext("2d");
+    if (mimeType === "image/jpeg") {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    triggerDownloadDataUrl(canvas.toDataURL(mimeType, 0.93), `${stamp}.${ext}`);
+  };
+  img.onerror = () => triggerDownloadDataUrl(dataUrl, `${stamp}.${ext}`);
+  img.src = dataUrl;
+}
+
+async function downloadSvgAsRaster(svgCode, mimeType = "image/png", ext = "png") {
+  const res = await convertSvgToRaster(svgCode, { scale: 2 });
+  if (!res) {
+    downloadFile(`nexus_imagen_${Date.now()}.svg`, svgCode, "image/svg+xml");
+    return;
+  }
+  const url = mimeType === "image/jpeg" ? res.jpgDataUrl : res.pngDataUrl;
+  triggerDownloadDataUrl(url, `nexus_imagen_${Date.now()}.${ext}`);
+}
+
+function formatModelDisplayName(modelId, rawDisplayName) {
+  if (rawDisplayName && /^Gemini\s+/i.test(rawDisplayName)) {
+    return rawDisplayName;
+  }
+  return modelId
+    .replace(/^models\//, "")
+    .split("-")
+    .map((part) => (part.toLowerCase() === "lite" ? "Lite" : part.charAt(0).toUpperCase() + part.slice(1)))
+    .join(" ");
+}
+
+function populateModelSelect(modelsList) {
+  const select = document.getElementById("model-select");
+  if (!select || !Array.isArray(modelsList) || modelsList.length === 0) return;
+
+  const previous = state.selectedModel || select.value || DEFAULT_GEMINI_MODEL;
+  select.innerHTML = "";
+  modelsList.forEach((m) => {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.label || formatModelDisplayName(m.id);
+    select.appendChild(opt);
+  });
+
+  if (modelsList.some((m) => m.id === previous)) {
+    select.value = previous;
+  } else {
+    select.value = modelsList[0].id;
+    state.selectedModel = modelsList[0].id;
+    saveStateLocal();
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 18000, externalSignal = null) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort("TIMEOUT");
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort(externalSignal?.reason || "USER_CANCELLED");
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(externalSignal.reason || "USER_CANCELLED");
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al conectar con Gemini.`);
+      timeoutErr.code = "TIMEOUT";
+      throw timeoutErr;
+    }
+    if (externalSignal?.aborted) {
+      const cancelErr = new Error("Solicitud cancelada.");
+      cancelErr.code = "USER_CANCELLED";
+      throw cancelErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+async function fetchAvailableGeminiModels(apiKey) {
+  if (!apiKey) return [];
+  try {
+    const base = getGeminiApiBaseUrl();
+    const res = await fetchWithTimeout(
+      `${base}/models?pageSize=100&key=${encodeURIComponent(apiKey)}`,
+      {},
+      8000
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const rawModels = Array.isArray(data?.models) ? data.models : [];
+
+    const imgList = [];
+    const chatList = [];
+
+    rawModels.forEach((m) => {
+      const methods = m?.supportedGenerationMethods || [];
+      const id = (m?.name || "").replace(/^models\//, "");
+      if (!methods.includes("generateContent") || !id.startsWith("gemini-")) return;
+      if (/embedding|aqa|veo|tts|native-audio|live|robotics|computer-use|deep-research/i.test(id)) return;
+
+      if (isImageOnlyModelId(id)) {
+        imgList.push(id);
+      } else {
+        chatList.push({
+          id,
+          label: formatModelDisplayName(id, m.displayName)
+        });
+      }
+    });
+
+    if (imgList.length > 0) {
+      cachedImageModels = imgList;
+    }
+
+    if (chatList.length > 0) {
+      const preferredOrder = (id) => {
+        const idx = FALLBACK_GEMINI_MODELS.indexOf(id);
+        if (idx >= 0) return idx;
+        if (id.startsWith("gemini-3.5")) return 10;
+        if (id.startsWith("gemini-3.8")) return 11;
+        if (id.startsWith("gemini-3")) return 12;
+        if (id.startsWith("gemini-2.5")) return 20;
+        return 30;
+      };
+      chatList.sort((a, b) => preferredOrder(a.id) - preferredOrder(b.id));
+      cachedAvailableModels = chatList;
+      populateModelSelect(chatList);
+    }
+    return chatList;
+  } catch (_) {
+    return [];
+  }
+}
+
+function resolveOfficialGeminiModel(selectedId) {
+  const clean = (selectedId || "").replace(/^models\//, "").trim();
+  if (clean && /^gemini-[a-z0-9._-]+$/i.test(clean) && !isImageOnlyModelId(clean)) {
+    return clean;
+  }
+  return DEFAULT_GEMINI_MODEL;
+}
+
+function extractSuggestedReplacementModel(errMsg, currentModel) {
+  const matches = [...String(errMsg || "").matchAll(/models\/([a-z0-9._-]+)/gi)].map((m) => m[1]);
+  return matches.find((id) => id && id !== currentModel && !isImageOnlyModelId(id)) || null;
+}
+
+function isRetryableModelError(status, errMsg) {
+  const msg = String(errMsg || "").toLowerCase();
+  return (
+    status === 404 ||
+    status === 429 ||
+    status === 500 ||
+    status === 503 ||
+    status === 504 ||
+    msg.includes("no longer available") ||
+    msg.includes("not found") ||
+    msg.includes("is not supported for generatecontent") ||
+    msg.includes("deprecated") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("unavailable") ||
+    msg.includes("try again later") ||
+    msg.includes("quota") ||
+    msg.includes("limit: 0") ||
+    msg.includes("resource_exhausted")
+  );
+}
+
+function isImageGenerationIntent(mode, promptText, attachments) {
+  if (Array.isArray(attachments) && attachments.some((a) => a.type?.startsWith("image/"))) {
+    return /(genera|crea|dibuja|hazme|edita).{0,25}(imagen|foto|ilustraci[oó]n|dibujo|avatar|logo)/i.test(
+      promptText || ""
+    );
+  }
+  if (mode === "IMAGE") return true;
+  return /^\s*(hazme|crea|genera|dibuja|pinta|dise[ñn]a)\s+(una?\s+)?(imagen|foto|dibujo|ilustraci[oó]n|icono|logo|p[oó]ster|wallpaper)/i.test(
+    promptText || ""
+  );
+}
+
+async function sendGeminiGenerateRequest({ apiKey, model, baseBody, signal }) {
+  const base = getGeminiApiBaseUrl();
+  const endpoint = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const bodyCopy = JSON.parse(JSON.stringify(baseBody));
+  try {
+    let res = await fetchWithTimeout(
+      endpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyCopy)
+      },
+      18000,
+      signal
+    );
+
+    if (!res.ok && bodyCopy.tools) {
+      delete bodyCopy.tools;
+      res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyCopy)
+        },
+        18000,
+        signal
+      );
+    }
+
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    if (err?.code === "USER_CANCELLED") throw err;
+    return {
+      ok: false,
+      status: 504,
+      data: { error: { message: err?.message || "Tiempo de espera agotado" } }
+    };
+  }
+}
+
+async function tryGenerateRasterImage({ apiKeys, promptText, attachments, signal, onProgress }) {
+  const imgParts = [{ text: promptText || "Crea una ilustración detallada y moderna." }];
+  for (const att of attachments || []) {
+    if (att.dataUrl && att.type && att.type.startsWith("image/")) {
+      const base64 = att.dataUrl.split(",")[1];
+      if (base64) {
+        imgParts.push({ inline_data: { mime_type: att.type, data: base64 } });
+      }
+    }
+  }
+
+  const imageBody = {
+    contents: [{ role: "user", parts: imgParts }],
+    generationConfig: {
+      responseModalities: ["TEXT", "IMAGE"]
+    }
+  };
+
+  for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
+    const apiKey = apiKeys[kIdx];
+    if (rasterQuotaZeroKeys.has(apiKey)) continue;
+
+    if (cachedImageModels.length === 0) {
+      await fetchAvailableGeminiModels(apiKey);
+    }
+    const imageCandidates =
+      cachedImageModels.length > 0
+        ? cachedImageModels
+        : FALLBACK_IMAGE_MODELS.slice(0, 2);
+
+    let keyHitZeroQuota = true;
+    for (const model of imageCandidates.slice(0, 2)) {
+      if (signal?.aborted) break;
+      onProgress?.(
+        `Generando imagen con ${model}${apiKeys.length > 1 ? ` (Key #${kIdx + 1})` : ""}...`
+      );
+      const attempt = await sendGeminiGenerateRequest({ apiKey, model, baseBody: imageBody, signal });
+      if (attempt.ok) {
+        keyHitZeroQuota = false;
+        const parts = attempt.data?.candidates?.[0]?.content?.parts || [];
+        const generatedImages = [];
+        const textNotes = [];
+        parts.forEach((p) => {
+          const inline = p.inlineData || p.inline_data;
+          if (inline?.data) {
+            const mime = inline.mimeType || inline.mime_type || "image/png";
+            generatedImages.push({
+              mimeType: mime,
+              dataUrl: `data:${mime};base64,${inline.data}`
+            });
+          } else if (p.text) {
+            textNotes.push(p.text);
+          }
+        });
+        if (generatedImages.length > 0) {
+          return {
+            text: textNotes.join("\n").trim() || `Imagen generada con ${model}:`,
+            generatedImages,
+            modelUsed: model
+          };
+        }
+      } else {
+        const msg = String(attempt.data?.error?.message || "").toLowerCase();
+        if (!msg.includes("limit: 0") && !msg.includes("quota")) {
+          keyHitZeroQuota = false;
+        }
+      }
+    }
+    if (keyHitZeroQuota) {
+      rasterQuotaZeroKeys.add(apiKey);
+    }
+  }
+  return null;
+}
+
+async function callOfficialGeminiRest({
+  apiKeys,
+  modelId,
+  mode,
+  promptText,
+  attachments,
+  history,
+  signal,
+  onProgress
+}) {
+  const wantsImage = isImageGenerationIntent(mode, promptText, attachments);
+
+  if (wantsImage) {
+    const imgKeys = getConfiguredApiKeys({ forImage: true });
+    const rasterResult = await tryGenerateRasterImage({
+      apiKeys: imgKeys.length ? imgKeys : apiKeys,
+      promptText,
+      attachments,
+      signal,
+      onProgress
+    });
+    if (rasterResult) {
+      return rasterResult;
+    }
+  }
+
+  const initialModel = resolveOfficialGeminiModel(modelId);
+
+  const baseInstruction = wantsImage
+    ? "Eres NE><US AI Illustrator. La API gratuita no permite modelos raster directos (cuota 0), así que crea una ilustración vectorial detallada, colorida y bien dibujada en SVG válido dentro de un bloque ```svg (con viewBox='0 0 800 500' y fondo completo). Sé breve fuera del bloque: explica en 1 frase que ya puede descargarla directamente en PNG, JPG o SVG."
+    : mode === "CODE"
+    ? "Eres NE><US AI Architect. Responde en español y entrega código web completo y funcional dentro de bloques ```html."
+    : mode === "DATA"
+    ? "Eres NE><US AI Data Analyst. Analiza datos con claridad, tablas y métricas clave en español."
+    : "Eres NE><US AI, un asistente experto. Responde con claridad y rigor técnico en el idioma del usuario.";
+  const customExtra = (state.customSystemPrompt || "").trim();
+  const systemInstructionText = customExtra
+    ? `${baseInstruction}\n\nInstrucciones personalizadas del usuario: ${customExtra}`
+    : baseInstruction;
+
+  const contents = [];
+  if (Array.isArray(history) && history.length > 0) {
+    history
+      .filter(
+        (m) =>
+          m &&
+          !m.needsApiKey &&
+          !String(m.id || "").startsWith("msg_err_") &&
+          !String(m.id || "").startsWith("msg_thinking_")
+      )
+      .slice(-10)
+      .forEach((m) => {
+        contents.push({
+          role: m.role === "user" ? "user" : "model",
+          parts: [{ text: String(m.content || "") }]
+        });
+      });
+  }
+
+  const currentParts = [];
+  const prefix = state.deepResearch
+    ? `[Modo ${mode} · Deep Research] `
+    : `[Modo ${mode}] `;
+  currentParts.push({ text: `${prefix}${promptText || "Analiza los archivos adjuntos."}` });
+
+  for (const att of attachments || []) {
+    if (att.dataUrl && att.type && att.type.startsWith("image/")) {
+      const base64 = att.dataUrl.split(",")[1];
+      if (base64) {
+        currentParts.push({
+          inline_data: {
+            mime_type: att.type,
+            data: base64
+          }
+        });
+      }
+    } else if (att.textContent) {
+      currentParts.push({
+        text: `\n[Archivo adjunto: ${att.name}]\n${att.textContent.slice(0, 15000)}`
+      });
+    }
+  }
+
+  contents.push({ role: "user", parts: currentParts });
+
+  const baseBody = {
+    system_instruction: {
+      parts: [{ text: systemInstructionText }]
+    },
+    contents,
+    generationConfig: {
+      temperature: Number(state.temperature ?? 0.7)
+    }
+  };
+
+  if (!wantsImage && (state.webSearch || state.deepResearch)) {
+    baseBody.tools = [{ google_search: {} }];
+  }
+
+  let usedModel = initialModel;
+  let lastAttempt = null;
+
+  for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
+    const activeKey = apiKeys[kIdx];
+    const keyTag = apiKeys.length > 1 ? ` · Key #${kIdx + 1}` : "";
+    onProgress?.(
+      wantsImage
+        ? `Creando ilustración (PNG/JPG/SVG) con ${usedModel}${keyTag}...`
+        : `Consultando a ${usedModel}${keyTag}...`
+    );
+
+    let attempt = await sendGeminiGenerateRequest({ apiKey: activeKey, model: usedModel, baseBody, signal });
+
+    if (!attempt.ok) {
+      const firstErrMsg = attempt.data?.error?.message || `HTTP ${attempt.status}`;
+      if (isRetryableModelError(attempt.status, firstErrMsg)) {
+        const suggested = extractSuggestedReplacementModel(firstErrMsg, usedModel);
+        const discovered =
+          cachedAvailableModels.length > 0
+            ? cachedAvailableModels.map((m) => m.id)
+            : (await fetchAvailableGeminiModels(activeKey)).map((m) => m.id);
+
+        const candidates = [
+          suggested,
+          ...discovered,
+          ...FALLBACK_GEMINI_MODELS
+        ].filter(
+          (id, idx, arr) => id && id !== usedModel && !isImageOnlyModelId(id) && arr.indexOf(id) === idx
+        );
+
+        for (const candidate of candidates.slice(0, 3)) {
+          if (signal?.aborted) break;
+          onProgress?.(`${usedModel} ocupado, cambiando a ${candidate}${keyTag}...`);
+          const retry = await sendGeminiGenerateRequest({ apiKey: activeKey, model: candidate, baseBody, signal });
+          if (retry.ok) {
+            attempt = retry;
+            usedModel = candidate;
+            const select = document.getElementById("model-select");
+            if (select) {
+              if (![...select.options].some((o) => o.value === candidate)) {
+                const opt = document.createElement("option");
+                opt.value = candidate;
+                opt.textContent = formatModelDisplayName(candidate);
+                select.prepend(opt);
+              }
+              select.value = candidate;
+            }
+            state.selectedModel = candidate;
+            saveStateLocal();
+            break;
+          }
+          attempt = retry;
+        }
+      }
+    }
+
+    lastAttempt = attempt;
+    if (attempt.ok) break;
+  }
+
+  if (!lastAttempt || !lastAttempt.ok) {
+    const errMsg = lastAttempt?.data?.error?.message || `HTTP ${lastAttempt?.status || 500}`;
+    throw new Error(errMsg);
+  }
+
+  const candidate0 = lastAttempt.data?.candidates?.[0];
+  const parts = candidate0?.content?.parts || [];
+  let text = parts.map((p) => p.text || "").join("").trim();
+  const groundingChunks = candidate0?.groundingMetadata?.groundingChunks || [];
+  if (groundingChunks.length > 0) {
+    const links = groundingChunks
+      .map((c) => c?.web)
+      .filter((w) => w && w.uri)
+      .slice(0, 5)
+      .map((w, i) => `[${i + 1}] ${w.title || w.uri} (${w.uri})`);
+    if (links.length > 0) {
+      text += `\n\nFuentes:\n${links.join("\n")}`;
+    }
+  }
+
+  if (!text) {
+    const finishReason = candidate0?.finishReason || lastAttempt.data?.promptFeedback?.blockReason;
+    throw new Error(
+      finishReason
+        ? `Gemini no devolvió texto (motivo: ${finishReason}).`
+        : "El modelo no devolvió texto."
+    );
+  }
+
+  const svgBlocks = state.autoConvertSvg === false ? [] : extractSvgCodeBlocks(text);
+  const autoConvertedImages = [];
+  if (svgBlocks.length > 0) {
+    onProgress?.("Convirtiendo SVG a PNG y JPEG...");
+    const scale = Number(state.svgDefaultScale || 2);
+    const quality = Number(state.jpegQuality || 92) / 100;
+    for (const rawSvg of svgBlocks.slice(0, 3)) {
+      const converted = await convertSvgToRaster(rawSvg, { scale, quality });
+      if (converted) {
+        autoConvertedImages.push({
+          mimeType: "image/png",
+          dataUrl: converted.pngDataUrl,
+          jpgDataUrl: converted.jpgDataUrl,
+          svgCode: converted.cleanSvg,
+          autoConvertedFromSvg: true
+        });
+      }
+    }
+  }
+
+  return {
+    text,
+    generatedImages: autoConvertedImages.length > 0 ? autoConvertedImages : undefined,
+    modelUsed: usedModel
+  };
+}
+
+function buildSharedSystemInstruction(mode, wantsImage = false, webContext = null) {
+  const modeHint =
+    mode === "CODE"
+      ? "Eres NE><US AI Architect. Responde en español y entrega código web completo y funcional dentro de bloques ```html."
+      : mode === "DATA"
+      ? "Eres NE><US AI Data Analyst. Analiza datos con claridad, tablas y métricas clave en español."
+      : wantsImage
+      ? "Eres NE><US AI Illustrator. Crea una ilustración vectorial detallada, colorida y bien dibujada en SVG válido dentro de un bloque ```svg (con viewBox='0 0 800 500' y fondo completo). Sé breve fuera del bloque: explica en 1 frase que ya puede descargarla directamente en PNG, JPG o SVG."
+      : "Eres NE><US AI, un asistente experto. Responde con claridad y rigor técnico en el idioma del usuario. Nunca antepongas etiquetas como '[Modo RESEARCH]' en tus respuestas.";
+
+  const parts = [modeHint];
+  const todayStr = new Date().toLocaleDateString("es-ES", {
+    year: "numeric",
+    month: "long",
+    day: "numeric"
+  });
+  parts.push(`Fecha actual: ${todayStr}.`);
+
+  if (webContext && webContext.summaryText) {
+    parts.push(
+      `Usa esta información web en tiempo real consultada hoy (${todayStr}) para responder con precisión y cita las fuentes relevantes. NO digas que no tienes acceso a búsqueda web:\n${webContext.summaryText}`
+    );
+  }
+  const customExtra = (state.customSystemPrompt || "").trim();
+  if (customExtra) {
+    parts.push(`Instrucciones personalizadas del usuario: ${customExtra}`);
+  }
+  return parts.join("\n\n");
+}
+
+function isWebSearchIntent(promptText, mode) {
+  if (mode === "IMAGE") return false;
+  const txt = String(promptText || "").trim();
+  if (!txt) return false;
+  return /(\bbusca(r|me)?\b|\bsearch\b|\binvestiga\b|\búltim[oa]s?\b|\bultim[oa]s?\b|\bactualidad\b|\bnoticias\b|\bprecio\b|\blanzamiento\b|\bmodelo actual\b|\ba día de hoy\b|\bhoy\b|\b2025\b|\b2026\b|\bquién (es|ganó)\b|\bquien (es|gano)\b|\bcuál es el\b|\bcual es el\b)/i.test(
+    txt
+  );
+}
+
+function cleanWebSearchQuery(promptText) {
+  return String(promptText || "")
+    .replace(/[¿?¡!"]/g, " ")
+    .replace(
+      /\b(por favor|me puedes|puedes|podrías|podrias|buscar|busca|dime|dame|cuéntame|cuentame|cual es el|cuál es el|cual es la|cuál es la|que es|qué es|cuales son|cuáles son|sobre|acerca de|en internet|en la web)\b/gi,
+      " "
+    )
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 100);
+}
+
+async function fetchWikipediaLiveSnippets(lang, searchQuery, signal) {
+  if (!searchQuery) return [];
+  const url = `https://${lang}.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+    searchQuery
+  )}&gsrlimit=3&prop=extracts|info&exintro=1&explaintext=1&exchars=750&inprop=url&format=json&origin=*`;
+  const res = await fetchWithTimeout(url, { method: "GET" }, 4500, signal);
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => null);
+  const pages = data?.query?.pages ? Object.values(data.query.pages) : [];
+  return pages
+    .sort((a, b) => (a.index || 99) - (b.index || 99))
+    .filter((p) => p && p.extract && p.fullurl)
+    .map((p) => ({
+      title: p.title,
+      url: p.fullurl,
+      extract: String(p.extract).replace(/\s+/g, " ").trim().slice(0, 650)
+    }));
+}
+
+async function fetchLiveWebContext(promptText, signal, onProgress) {
+  const cleaned = cleanWebSearchQuery(promptText) || String(promptText || "").trim().slice(0, 80);
+  if (!cleaned) return null;
+  onProgress?.(`Buscando en la web "${cleaned}"...`);
+
+  const englishAlt = cleaned
+    .replace(/\b(ultimo|último|ultima|última|nuevo|nueva|actual)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const tasks = [
+    fetchWikipediaLiveSnippets("es", cleaned, signal).catch(() => []),
+    fetchWikipediaLiveSnippets("en", englishAlt || cleaned, signal).catch(() => []),
+    fetchWithTimeout(
+      `https://api.duckduckgo.com/?q=${encodeURIComponent(englishAlt || cleaned)}&format=json&no_html=1&skip_disambig=1`,
+      { method: "GET" },
+      3500,
+      signal
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+  ];
+
+  const [esWiki, enWiki, ddg] = await Promise.all(tasks);
+  const sources = [];
+  const seenUrls = new Set();
+
+  const pushSource = (title, url, extract) => {
+    if (!url || !extract || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    sources.push({ title: title || url, url, extract });
+  };
+
+  (enWiki || []).forEach((s) => pushSource(s.title, s.url, s.extract));
+  (esWiki || []).forEach((s) => pushSource(s.title, s.url, s.extract));
+  if (ddg?.AbstractText && ddg?.AbstractURL) {
+    pushSource(ddg.Heading || cleaned, ddg.AbstractURL, ddg.AbstractText);
+  }
+
+  if (sources.length === 0) return null;
+  const top = sources.slice(0, 4);
+  const summaryText = top
+    .map((s, idx) => `[${idx + 1}] ${s.title} (${s.url}):\n${s.extract}`)
+    .join("\n\n");
+  return { sources: top, summaryText };
+}
+
+async function resizeImageDataUrl(dataUrl, maxDim = 420, quality = 0.55) {
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || 420;
+          const h = img.naturalHeight || 420;
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          const tw = Math.max(1, Math.round(w * scale));
+          const th = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, tw, th);
+          ctx.drawImage(img, 0, 0, tw, th);
+          resolve({
+            dataUrl: canvas.toDataURL("image/jpeg", quality),
+            width: w,
+            height: h
+          });
+        } catch (_) {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+async function autoConvertSvgsInText(text, onProgress) {
+  const svgBlocks = state.autoConvertSvg === false ? [] : extractSvgCodeBlocks(text);
+  const autoConvertedImages = [];
+  if (svgBlocks.length > 0) {
+    onProgress?.("Convirtiendo SVG a PNG y JPEG...");
+    const scale = Number(state.svgDefaultScale || 2);
+    const quality = Number(state.jpegQuality || 92) / 100;
+    for (const rawSvg of svgBlocks.slice(0, 3)) {
+      const converted = await convertSvgToRaster(rawSvg, { scale, quality });
+      if (converted) {
+        autoConvertedImages.push({
+          mimeType: "image/png",
+          dataUrl: converted.pngDataUrl,
+          jpgDataUrl: converted.jpgDataUrl,
+          svgCode: converted.cleanSvg,
+          autoConvertedFromSvg: true
+        });
+      }
+    }
+  }
+  return autoConvertedImages;
+}
+
+function buildOpenAiMessages({
+  mode,
+  promptText,
+  attachments,
+  history,
+  wantsImage = false,
+  includeVision = true,
+  webContext = null,
+  maxTotalChars = 11500,
+  resizedImagesMap = null
+}) {
+  const systemText = buildSharedSystemInstruction(mode, wantsImage, webContext);
+  const messages = [{ role: "system", content: systemText }];
+
+  let userText = promptText || "Analiza los archivos adjuntos.";
+  const imageParts = [];
+
+  for (const att of attachments || []) {
+    if (att.dataUrl && att.type && att.type.startsWith("image/")) {
+      const compactUrl = resizedImagesMap?.get(att) || att.dataUrl;
+      if (includeVision && compactUrl) {
+        imageParts.push({ type: "image_url", image_url: { url: compactUrl } });
+      } else {
+        const dims = att.width && att.height ? ` (${att.width}x${att.height}px)` : "";
+        userText += `\n[Imagen adjunta por el usuario: ${att.name || "imagen"}${dims}]`;
+      }
+    } else if (att.textContent) {
+      userText += `\n\n[Archivo adjunto: ${att.name}]\n${att.textContent.slice(0, 4500)}`;
+    }
+  }
+
+  let budget = Math.max(1500, maxTotalChars - systemText.length - userText.length);
+  const trimmedHistory = [];
+  if (Array.isArray(history) && history.length > 0 && budget > 300) {
+    const cleanHist = history
+      .filter(
+        (m) =>
+          m &&
+          !m.needsApiKey &&
+          !String(m.id || "").startsWith("msg_err_") &&
+          !String(m.id || "").startsWith("msg_thinking_")
+      )
+      .slice(-6);
+    for (let i = cleanHist.length - 1; i >= 0; i--) {
+      const m = cleanHist[i];
+      const content = String(m.content || "").slice(0, 1200);
+      if (content.length + 32 > budget) break;
+      budget -= content.length + 32;
+      trimmedHistory.unshift({
+        role: m.role === "user" ? "user" : "assistant",
+        content
+      });
+    }
+  }
+
+  messages.push(...trimmedHistory);
+
+  if (imageParts.length > 0) {
+    messages.push({
+      role: "user",
+      content: [{ type: "text", text: userText }, ...imageParts]
+    });
+  } else {
+    messages.push({ role: "user", content: userText });
+  }
+  return messages;
+}
+
+async function sleepWithAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const cancelErr = new Error("Solicitud cancelada.");
+      cancelErr.code = "USER_CANCELLED";
+      reject(cancelErr);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const cancelErr = new Error("Solicitud cancelada.");
+      cancelErr.code = "USER_CANCELLED";
+      reject(cancelErr);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function getBrowserLocalAiStatus() {
+  const lm = globalThis.LanguageModel || globalThis.ai?.languageModel;
+  if (!lm) return "unavailable";
+  try {
+    if (typeof lm.availability === "function") {
+      return await lm.availability();
+    }
+    if (typeof lm.capabilities === "function") {
+      const cap = await lm.capabilities();
+      return cap?.available || "unavailable";
+    }
+  } catch (_) {}
+  return "unavailable";
+}
+
+async function tryBrowserBuiltInAi({ promptText, mode, attachments, history, signal, onProgress }) {
+  const lm = globalThis.LanguageModel || globalThis.ai?.languageModel;
+  if (!lm) {
+    throw new Error("Tu navegador actual no tiene habilitada la IA local integrada (Chrome LanguageModel).");
+  }
+  const avail = await getBrowserLocalAiStatus();
+  if (avail === "unavailable") {
+    throw new Error("La IA local del navegador no está disponible en este dispositivo.");
+  }
+
+  onProgress?.("Procesando con IA Local del navegador (sin API Key)...");
+  const wantsImage = isImageGenerationIntent(mode, promptText, attachments);
+  const sysText = buildSharedSystemInstruction(mode, wantsImage);
+  const recentHistory = (history || [])
+    .filter((m) => m && !m.needsApiKey && !String(m.id || "").startsWith("msg_err_") && !String(m.id || "").startsWith("msg_thinking_"))
+    .slice(-6)
+    .map((m) => `${m.role === "user" ? "Usuario" : "Asistente"}: ${String(m.content || "")}`)
+    .join("\n");
+
+  const attText = (attachments || [])
+    .filter((a) => a.textContent)
+    .map((a) => `[Archivo ${a.name}]\n${a.textContent.slice(0, 8000)}`)
+    .join("\n\n");
+
+  const fullPrompt = [recentHistory, attText, `Usuario: ${promptText || "Hola"}`].filter(Boolean).join("\n\n");
+  const session = await lm.create({
+    initialPrompts: [{ role: "system", content: sysText }],
+    systemPrompt: sysText,
+    temperature: Math.min(1, Math.max(0, Number(state.temperature ?? 0.7))),
+    signal
+  });
+  try {
+    const text = (await session.prompt(fullPrompt, { signal })) || "";
+    const generatedImages = await autoConvertSvgsInText(text, onProgress);
+    return {
+      text: text.trim() || "Sin respuesta del modelo local.",
+      generatedImages: generatedImages.length > 0 ? generatedImages : undefined,
+      modelUsed: "IA Local del Navegador (Offline)"
+    };
+  } finally {
+    session.destroy?.();
+  }
+}
+
+async function tryLlm7KeylessFallback({
+  mode,
+  promptText,
+  attachments,
+  history,
+  wantsImage,
+  webContext,
+  resizedImagesMap,
+  hasImageAttachment,
+  signal,
+  onProgress
+}) {
+  const modelsToTry = hasImageAttachment
+    ? ["minimax-m3", "mistral-Nemo-Instruct-2407"]
+    : mode === "CODE"
+    ? ["codestral-latest", "gpt-oss:20b", "mistral-Nemo-Instruct-2407"]
+    : ["mistral-Nemo-Instruct-2407", "gpt-oss:20b", "codestral-latest"];
+
+  for (const model of modelsToTry) {
+    if (signal?.aborted) break;
+    const useVision = hasImageAttachment && model === "minimax-m3";
+    const messages = buildOpenAiMessages({
+      mode,
+      promptText,
+      attachments,
+      history,
+      wantsImage,
+      includeVision: useVision,
+      webContext,
+      maxTotalChars: 11000,
+      resizedImagesMap
+    });
+    try {
+      onProgress?.(`Conectando con motor alternativo (${model})...`);
+      const res = await fetchWithTimeout(
+        "https://api.llm7.io/v1/chat/completions",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature: Number(state.temperature ?? 0.7)
+          })
+        },
+        22000,
+        signal
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const text = (data?.choices?.[0]?.message?.content || "").trim();
+        if (text) {
+          const generatedImages = await autoConvertSvgsInText(text, onProgress);
+          const withSources = appendWebSourcesIfMissing(text, webContext);
+          return {
+            text: withSources,
+            generatedImages: generatedImages.length > 0 ? generatedImages : undefined,
+            modelUsed: `${model} (Sin Key)`
+          };
+        }
+      }
+    } catch (err) {
+      if (err?.code === "USER_CANCELLED") throw err;
+    }
+  }
+  return null;
+}
+
+function appendWebSourcesIfMissing(text, webContext) {
+  if (!webContext?.sources?.length) return text;
+  if (/https?:\/\/\S+/i.test(text) && /fuentes/i.test(text)) return text;
+  const links = webContext.sources
+    .slice(0, 4)
+    .map((s, i) => `[${i + 1}] ${s.title} (${s.url})`)
+    .join("\n");
+  return `${text}\n\nFuentes web consultadas:\n${links}`;
+}
+
+async function waitWithLiveCountdown(totalSeconds, signal, onProgress) {
+  let remaining = Math.max(1, Math.min(48, Math.ceil(totalSeconds)));
+  while (remaining > 0) {
+    onProgress?.(`Turno público gratuito disponible en ${remaining}s...`);
+    const step = Math.min(2, remaining);
+    await sleepWithAbort(step * 1000, signal);
+    remaining -= step;
+  }
+}
+
+async function callKeylessPublicAi({ promptText, mode, attachments, history, signal, onProgress }) {
+  const wantsImage = isImageGenerationIntent(mode, promptText, attachments);
+  const imageAtts = Array.isArray(attachments)
+    ? attachments.filter((a) => a.type?.startsWith("image/") && a.dataUrl)
+    : [];
+  const hasImageAttachment = imageAtts.length > 0;
+
+  // Prepare compact thumbnails for vision-capable keyless fallback (never raw 100KB base64!)
+  const resizedImagesMap = new Map();
+  if (hasImageAttachment) {
+    for (const att of imageAtts.slice(0, 2)) {
+      const resized = await resizeImageDataUrl(att.dataUrl, 384, 0.55);
+      if (resized?.dataUrl) {
+        resizedImagesMap.set(att, resized.dataUrl);
+        att.width = resized.width;
+        att.height = resized.height;
+      }
+    }
+  }
+
+  // 1. Direct real image generation without API key
+  if (wantsImage && !hasImageAttachment) {
+    onProgress?.("Generando imagen sin API Key...");
+    const cleanPrompt = (promptText || "modern liquid glass artwork").trim();
+    const seed = Math.floor(Math.random() * 1000000);
+    const imgCandidates = [
+      `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=1024&height=1024&nologo=true&seed=${seed}`,
+      `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?model=turbo&width=768&height=768&nologo=true&seed=${seed + 1}`
+    ];
+    for (const imgUrl of imgCandidates) {
+      try {
+        const imgRes = await fetchWithTimeout(imgUrl, { method: "GET" }, 35000, signal);
+        if (imgRes.ok) {
+          const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
+          if (ct.startsWith("image/")) {
+            const blob = await imgRes.blob();
+            const raster = await convertBlobToPngAndJpg(blob);
+            if (raster) {
+              return {
+                text: `Imagen generada sin API Key para: "${cleanPrompt}"`,
+                generatedImages: [
+                  {
+                    mimeType: "image/png",
+                    dataUrl: raster.pngDataUrl,
+                    jpgDataUrl: raster.jpgDataUrl
+                  }
+                ],
+                modelUsed: "NE><US Image (Sin Key)"
+              };
+            }
+          }
+        }
+      } catch (err) {
+        if (err?.code === "USER_CANCELLED") throw err;
+      }
+    }
+  }
+
+  // 2. Live Web Search Context when requested or implied ("buscar", "último", etc.)
+  let webContext = null;
+  if (!wantsImage && (state.webSearch || state.deepResearch || isWebSearchIntent(promptText, mode))) {
+    webContext = await fetchLiveWebContext(promptText, signal, onProgress).catch(() => null);
+  }
+
+  // 3. Try vision-capable keyless model first when user attached a photo
+  if (hasImageAttachment) {
+    const visionRes = await tryLlm7KeylessFallback({
+      mode,
+      promptText,
+      attachments,
+      history,
+      wantsImage,
+      webContext,
+      resizedImagesMap,
+      hasImageAttachment: true,
+      signal,
+      onProgress
+    });
+    if (visionRes) return visionRes;
+  }
+
+  // 4. Keyless chat/code/data/SVG via Pollinations (strictly <= 9,500 chars & text-safe, no huge base64!)
+  const callPollinationsText = async (forceSvg = false) => {
+    const effectivePrompt =
+      hasImageAttachment
+        ? `${promptText || "Hola"}\n(Nota al asistente: el usuario adjuntó una foto, pero el motor gratuito sin API Key solo recibe texto. Indícale brevemente en 1 frase que para analizar píxeles de fotos puede añadir una API Key opcional en Ajustes, y responde igualmente a su mensaje con amabilidad.)`
+        : promptText;
+
+    let maxChars = 9500;
+    for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
+      const messages = buildOpenAiMessages({
+        mode,
+        promptText: effectivePrompt,
+        attachments,
+        history: attemptIdx > 0 ? [] : history,
+        wantsImage: forceSvg,
+        includeVision: false,
+        webContext,
+        maxTotalChars: maxChars,
+        resizedImagesMap
+      });
+
+      const payload = {
+        model: "openai-fast",
+        messages,
+        temperature: Number(state.temperature ?? 0.7)
+      };
+
+      onProgress?.(
+        forceSvg
+          ? "Creando ilustración SVG → PNG/JPG (sin API Key)..."
+          : webContext
+          ? "Sintetizando resultados web en tiempo real..."
+          : "Consultando a NE><US IA (sin API Key)..."
+      );
+
+      let res = null;
+      try {
+        res = await fetchWithTimeout(
+          "https://text.pollinations.ai/openai",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          },
+          30000,
+          signal
+        );
+      } catch (err) {
+        if (err?.code === "USER_CANCELLED") throw err;
+        const backup = await tryLlm7KeylessFallback({
+          mode,
+          promptText: effectivePrompt,
+          attachments,
+          history,
+          wantsImage: forceSvg,
+          webContext,
+          resizedImagesMap,
+          hasImageAttachment: false,
+          signal,
+          onProgress
+        });
+        if (backup) return backup;
+        throw err;
+      }
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const text = (
+          data?.choices?.[0]?.message?.content ||
+          data?.content ||
+          ""
+        ).trim();
+        if (!text) {
+          throw new Error("El motor gratuito sin API Key devolvió una respuesta vacía.");
+        }
+        const generatedImages = await autoConvertSvgsInText(text, onProgress);
+        return {
+          text: appendWebSourcesIfMissing(text, webContext),
+          generatedImages: generatedImages.length > 0 ? generatedImages : undefined,
+          modelUsed: webContext ? "NE><US IA + Web en Vivo (Sin Key)" : "NE><US IA Pública (Sin Key)"
+        };
+      }
+
+      const errData = await res.json().catch(() => ({}));
+      const errMsg = errData?.error?.message || `HTTP ${res.status}`;
+      const waitMatch = String(errMsg).match(/retry after\s+(\d+)\s*s/i);
+      const waitSec = waitMatch ? Number(waitMatch[1]) : 0;
+
+      // Shrink and retry cleanly if prompt length exceeded server limit
+      if (/too long|16,?000|token|length/i.test(errMsg) && attemptIdx === 0) {
+        maxChars = 4500;
+        continue;
+      }
+
+      // Try alternative keyless provider immediately before waiting
+      const backup = await tryLlm7KeylessFallback({
+        mode,
+        promptText: effectivePrompt,
+        attachments,
+        history,
+        wantsImage: forceSvg,
+        webContext,
+        resizedImagesMap,
+        hasImageAttachment: false,
+        signal,
+        onProgress
+      });
+      if (backup) return backup;
+
+      if ((res.status === 402 || res.status === 429) && attemptIdx === 0 && waitSec > 0 && waitSec <= 46) {
+        await waitWithLiveCountdown(waitSec + 1, signal, onProgress);
+        continue;
+      }
+
+      throw new Error(
+        res.status === 402 || res.status === 429
+          ? `Los servidores públicos gratuitos están saturados temporalmente. Reintenta en ${waitSec || 30}s o activa Ollama / IA Local en Ajustes.`
+          : errMsg
+      );
+    }
+    throw new Error("No se pudo completar la petición sin clave.");
+  };
+
+  return await callPollinationsText(wantsImage);
+}
+
+async function callOpenAiCompatibleApi({ promptText, mode, attachments, history, signal, onProgress }) {
+  const baseUrl = (state.compatBaseUrl || "http://localhost:11434/v1").trim().replace(/\/+$/, "");
+  const model = (state.compatModel || "llama3.2").trim() || "llama3.2";
+  const apiKey = getStoredCompatApiKey();
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
+    throw new Error("Configura una URL válida para Ollama / OpenAI / Groq en Ajustes.");
+  }
+
+  onProgress?.(`Consultando a ${model} (${new URL(baseUrl).host})...`);
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+
+  const wantsImage = isImageGenerationIntent(mode, promptText, attachments);
+  const messages = buildOpenAiMessages({
+    mode,
+    promptText,
+    attachments,
+    history,
+    wantsImage,
+    includeVision: true
+  });
+
+  const res = await fetchWithTimeout(
+    `${baseUrl}/chat/completions`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: Number(state.temperature ?? 0.7)
+      })
+    },
+    35000,
+    signal
+  );
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `HTTP ${res.status}`);
+  }
+  const text = (data?.choices?.[0]?.message?.content || "").trim();
+  if (!text) {
+    throw new Error("El proveedor compatible no devolvió texto.");
+  }
+  const generatedImages = await autoConvertSvgsInText(text, onProgress);
+  return {
+    text,
+    generatedImages: generatedImages.length > 0 ? generatedImages : undefined,
+    modelUsed: model
+  };
+}
+
+async function queryGeminiDirectOrNode(promptText, attachments, history, options = {}) {
+  const modelId = document.getElementById("model-select")?.value || state.selectedModel || DEFAULT_GEMINI_MODEL;
+  const apiKeys = getConfiguredApiKeys({ forImage: false });
+  const provider = state.aiProvider || "auto_keyless";
+
+  if (provider === "openai_compat") {
+    return await callOpenAiCompatibleApi({
+      promptText,
+      mode: state.mode,
+      attachments,
+      history,
+      signal: options.signal,
+      onProgress: options.onProgress
+    });
+  }
+
+  if (provider === "browser_local") {
+    return await tryBrowserBuiltInAi({
+      promptText,
+      mode: state.mode,
+      attachments,
+      history,
+      signal: options.signal,
+      onProgress: options.onProgress
+    });
+  }
+
+  if (provider === "keyless_free") {
+    return await callKeylessPublicAi({
+      promptText,
+      mode: state.mode,
+      attachments,
+      history,
+      signal: options.signal,
+      onProgress: options.onProgress
+    });
+  }
+
+  // 1. Direct official Gemini API call if user configured optional API keys
+  if (apiKeys.length > 0) {
+    return await callOfficialGeminiRest({
+      apiKeys,
+      modelId,
+      mode: state.mode,
+      promptText,
+      attachments,
+      history,
+      signal: options.signal,
+      onProgress: options.onProgress
+    });
+  }
+
+  // 2. Optional Node backend proxy if explicitly running & configured
+  if (nodeServerInfo.available && nodeServerInfo.serverAiReady) {
+    const res = await fetchWithTimeout(
+      `${nodeServerInfo.baseUrl}/api/ai/chat`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          promptText,
+          mode: state.mode,
+          model: modelId,
+          attachments,
+          history
+        })
+      },
+      20000,
+      options.signal
+    );
     if (res.ok) {
       return await res.json();
     }
   }
 
-  // 2. Call Firebase AI Logic Web SDK directly (same project as Android app)
-  return await NexusCloud.generateWithFirebaseAi({
-    modelId,
-    mode: state.mode,
+  if (provider === "gemini") {
+    const err = new Error("MISSING_GEMINI_API_KEY");
+    err.code = "MISSING_GEMINI_API_KEY";
+    throw err;
+  }
+
+  // 3. Keyless Automatic Mode (no Gemini or Google AI Studio key needed!)
+  const hasImageAtt = Array.isArray(attachments) && attachments.some((a) => a.type?.startsWith("image/"));
+  const wantsImg = isImageGenerationIntent(state.mode, promptText, attachments);
+  if (!wantsImg && !hasImageAtt) {
+    const localAvail = await getBrowserLocalAiStatus();
+    if (localAvail === "available") {
+      try {
+        return await tryBrowserBuiltInAi({
+          promptText,
+          mode: state.mode,
+          attachments,
+          history,
+          signal: options.signal,
+          onProgress: options.onProgress
+        });
+      } catch (err) {
+        if (err?.code === "USER_CANCELLED") throw err;
+      }
+    }
+  }
+
+  return await callKeylessPublicAi({
     promptText,
+    mode: state.mode,
     attachments,
-    history
+    history,
+    signal: options.signal,
+    onProgress: options.onProgress
   });
+}
+
+function openSettingsForApiKey() {
+  switchTab("view-settings");
+  setTimeout(() => {
+    geminiApiKeyInput?.focus();
+    geminiApiKeyInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, 80);
+}
+
+function resolveThreadById(threadId) {
+  return state.threads.find((t) => t.id === threadId) || null;
+}
+
+function replaceThinkingMessage(threadId, thinkingId, replacementMsg) {
+  const targets = state.threads.filter((t) => t.id === threadId);
+  targets.forEach((t) => {
+    if (!Array.isArray(t.messages)) t.messages = [];
+    t.messages = t.messages.filter((m) => m && m.id !== thinkingId);
+    if (replacementMsg) {
+      t.messages.push(replacementMsg);
+      t.updatedAt = new Date().toLocaleString();
+    }
+  });
+  saveStateLocal();
+  renderMessages();
+  renderLibrary();
+}
+
+function updateThinkingProgress(threadId, thinkingId, statusText) {
+  const t = resolveThreadById(threadId);
+  if (!t || !Array.isArray(t.messages)) return;
+  const m = t.messages.find((msg) => msg && msg.id === thinkingId);
+  if (m) {
+    m.content = statusText;
+    renderMessages();
+  }
 }
 
 async function sendCurrentPrompt() {
   const text = promptInput.value.trim();
   if (!text && pendingAttachments.length === 0) return;
+
+  if (activeChatAbortController) {
+    activeChatAbortController.abort("SUPERSEDED");
+    activeChatAbortController = null;
+  }
 
   const attachmentsCopy = [...pendingAttachments];
   pendingAttachments = [];
@@ -516,7 +2558,11 @@ async function sendCurrentPrompt() {
   promptInput.value = "";
 
   const thread = ensureThread(text || attachmentsCopy[0]?.name);
+  const targetThreadId = thread.id;
   if (!Array.isArray(thread.messages)) thread.messages = [];
+
+  // Clean out any leftover stale thinking messages before adding the new message
+  thread.messages = thread.messages.filter((m) => m && !String(m.id || "").startsWith("msg_thinking_"));
 
   const userMsg = {
     id: `msg_u_${Date.now()}`,
@@ -530,7 +2576,34 @@ async function sendCurrentPrompt() {
   saveStateLocal();
   renderMessages();
 
-  // Persist user message to server (Firestore + Node if available)
+  if (state.forcedOffline) {
+    thread.messages.push({
+      id: `msg_err_${Date.now()}`,
+      role: "assistant",
+      content: "El Modo Sin Conexión está activado en Ajustes. Desactívalo para consultar a Gemini o sincronizar en la nube."
+    });
+    saveStateLocal();
+    renderMessages();
+    return;
+  }
+
+  const provider = state.aiProvider || "auto_keyless";
+  // Only block if the user explicitly picked "Solo Gemini Directo" without providing any Gemini key
+  if (provider === "gemini" && !hasAnyGeminiApiKey() && !(nodeServerInfo.available && nodeServerInfo.serverAiReady)) {
+    thread.messages.push({
+      id: `msg_key_notice_${Date.now()}`,
+      role: "assistant",
+      needsApiKey: true,
+      content:
+        "Seleccionaste el modo 'Solo Gemini Directo' y aún no hay API Key.\n\n" +
+        "Cambia a 'Automático (Sin clave)' en Ajustes para usarlo gratis sin Key, o pega tu clave de Gemini."
+    });
+    saveStateLocal();
+    renderMessages();
+    return;
+  }
+
+  // Persist user message if Cloud Firestore or Node server is connected
   if (cloudUser) {
     NexusCloud.saveThreadAndMessage({
       thread,
@@ -540,66 +2613,118 @@ async function sendCurrentPrompt() {
   }
   pushThreadToNodeServer(thread);
 
-  // Temporary thinking bubble
+  const thinkingId = `msg_thinking_${Date.now()}`;
   const thinkingMsg = {
-    id: `msg_thinking_${Date.now()}`,
+    id: thinkingId,
     role: "assistant",
-    content: "⏳ Generando respuesta en el servidor..."
+    content: hasAnyGeminiApiKey() ? "Consultando a Gemini..." : "Consultando a NE><US IA (sin API Key)..."
   };
   thread.messages.push(thinkingMsg);
   renderMessages();
 
+  const controller = new AbortController();
+  activeChatAbortController = controller;
+
   try {
-    const result = await queryServerOrFirebaseAi(text, attachmentsCopy, historyBefore);
-    thread.messages.pop();
+    const result = await queryGeminiDirectOrNode(text, attachmentsCopy, historyBefore, {
+      signal: controller.signal,
+      onProgress: (statusText) => updateThinkingProgress(targetThreadId, thinkingId, statusText)
+    });
     const aiMsg = {
       id: `msg_a_${Date.now()}`,
       role: "assistant",
       content: result.text,
+      generatedImages: result.generatedImages || undefined,
       modelUsed: result.modelUsed
     };
-    thread.messages.push(aiMsg);
-    thread.updatedAt = new Date().toLocaleString();
-    saveStateLocal();
-    renderMessages();
-    renderLibrary();
+    replaceThinkingMessage(targetThreadId, thinkingId, aiMsg);
 
+    const liveThread = resolveThreadById(targetThreadId) || thread;
     if (cloudUser) {
       NexusCloud.saveThreadAndMessage({
-        thread,
+        thread: liveThread,
         message: aiMsg,
-        totalMessages: thread.messages.length
+        totalMessages: liveThread.messages.length
       }).catch((err) => console.warn("Cloud save assistant msg error:", err));
     }
-    pushThreadToNodeServer(thread);
+    pushThreadToNodeServer(liveThread);
   } catch (err) {
-    thread.messages.pop();
     const rawMsg = String(err?.message || err || "");
-    const domainHost = window.location.hostname;
-    let friendlyError;
-    if (/app check|401|unauthenticated/i.test(rawMsg)) {
-      friendlyError =
-        `El servidor Firebase AI Logic rechazó el token de App Check para este dominio web (${domainHost}).\n\n` +
-        `Soluciones sin pedir API local:\n` +
-        `1. Registra ${domainHost} en Firebase Console → App Check / reCAPTCHA Enterprise para el proyecto gen-lang-client-0170236143.\n` +
-        `2. O inicia el servidor incluido (node server.js) con GEMINI_API_KEY en el servidor y conéctalo en Ajustes.`;
-    } else {
-      friendlyError = `Error de conexión con el servidor IA: ${rawMsg}`;
+    const isMissingKey = err?.code === "MISSING_GEMINI_API_KEY" || rawMsg === "MISSING_GEMINI_API_KEY";
+    const isCancelled = err?.code === "USER_CANCELLED";
+    replaceThinkingMessage(
+      targetThreadId,
+      thinkingId,
+      isCancelled
+        ? {
+            id: `msg_err_${Date.now()}`,
+            role: "assistant",
+            content: "Consulta cancelada."
+          }
+        : {
+            id: `msg_err_${Date.now()}`,
+            role: "assistant",
+            needsApiKey: isMissingKey,
+            content: isMissingKey
+              ? "Falta tu API Key de Gemini. Cambia a 'Automático (Sin clave)' o pégala en Ajustes."
+              : `No se pudo obtener respuesta (${rawMsg}). Puedes reintentar o cambiar de motor en Ajustes.`
+          }
+    );
+  } finally {
+    if (activeChatAbortController === controller) {
+      activeChatAbortController = null;
     }
-    thread.messages.push({
-      id: `msg_err_${Date.now()}`,
-      role: "assistant",
-      content: friendlyError
-    });
-    saveStateLocal();
-    renderMessages();
   }
+}
+
+async function attachSvgMarkupAsRaster(svgText, sourceName = `imagen_${Date.now()}.svg`) {
+  if (state.autoConvertSvg === false) {
+    pendingAttachments.push({
+      name: sourceName,
+      type: "image/svg+xml",
+      dataUrl: null,
+      textContent: svgText
+    });
+    renderAttachments();
+    return;
+  }
+  const scale = Number(state.svgDefaultScale || 2);
+  const quality = Number(state.jpegQuality || 92) / 100;
+  const converted = await convertSvgToRaster(svgText, { scale, quality });
+  if (converted) {
+    const pngName = sourceName.replace(/\.svg$/i, "") + ".png";
+    pendingAttachments.push({
+      name: pngName,
+      type: "image/png",
+      dataUrl: converted.pngDataUrl,
+      jpgDataUrl: converted.jpgDataUrl,
+      svgCode: converted.cleanSvg,
+      originalSvgName: sourceName,
+      isSvgConverted: true,
+      textContent: null
+    });
+  } else {
+    pendingAttachments.push({
+      name: sourceName,
+      type: "image/svg+xml",
+      dataUrl: null,
+      textContent: svgText
+    });
+  }
+  renderAttachments();
 }
 
 function handleFiles(fileList) {
   Array.from(fileList || []).forEach((file) => {
+    const isSvg =
+      (file.type || "").toLowerCase() === "image/svg+xml" ||
+      /\.svg$/i.test(file.name || "");
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
+      if (isSvg && typeof reader.result === "string") {
+        await attachSvgMarkupAsRaster(reader.result, file.name || `vector_${Date.now()}.svg`);
+        return;
+      }
       const isImage = (file.type || "").startsWith("image/");
       pendingAttachments.push({
         name: file.name,
@@ -609,7 +2734,7 @@ function handleFiles(fileList) {
       });
       renderAttachments();
     };
-    if ((file.type || "").startsWith("image/")) {
+    if (!isSvg && (file.type || "").startsWith("image/")) {
       reader.readAsDataURL(file);
     } else {
       reader.readAsText(file);
@@ -628,6 +2753,9 @@ function switchTab(tabId) {
   if (tabId === "view-studio") {
     codeEditorTextarea.value = state.studioCode || DEFAULT_STUDIO_HTML;
     updateStudioPreview();
+  }
+  if (tabId === "view-settings") {
+    updateApiKeyUi();
   }
 }
 
@@ -667,21 +2795,75 @@ async function handleGoogleLogin() {
   }
 }
 
+let unsubscribeCloudProfile = null;
+
+function applyCloudApiKeysToLocal(profile) {
+  if (!profile) return;
+  const localStudio = getStoredGeminiApiKey();
+  const localGemini = getStoredSecondaryApiKey();
+  const hasCloudStudioField = typeof profile.aiStudioApiKey === "string";
+  const hasCloudGeminiField = typeof profile.geminiApiKey === "string";
+  const cloudStudio = (profile.aiStudioApiKey || "").trim();
+  const cloudGemini = (profile.geminiApiKey || "").trim();
+
+  let changed = false;
+  if (hasCloudStudioField && cloudStudio !== localStudio) {
+    setStoredGeminiApiKey(cloudStudio);
+    if (geminiApiKeyInput) geminiApiKeyInput.value = "";
+    changed = true;
+  }
+  if (hasCloudGeminiField && cloudGemini !== localGemini) {
+    setStoredSecondaryApiKey(cloudGemini);
+    if (geminiApiKey2Input) geminiApiKey2Input.value = "";
+    changed = true;
+  }
+  // If user configured keys locally before signing into Google and cloud has none yet, upload them
+  if ((!hasCloudStudioField && localStudio) || (!hasCloudGeminiField && localGemini)) {
+    NexusCloud.saveCloudApiKeys({
+      aiStudioApiKey: !hasCloudStudioField && localStudio ? localStudio : undefined,
+      geminiApiKey: !hasCloudGeminiField && localGemini ? localGemini : undefined
+    }).catch(() => {});
+  }
+  if (changed) {
+    updateSyncStatusUi();
+    const firstKey = getConfiguredApiKeys()[0];
+    if (firstKey) fetchAvailableGeminiModels(firstKey);
+  }
+}
+
 function attachCloudSubscriptions(user) {
   if (unsubscribeCloudThreads) {
     unsubscribeCloudThreads();
     unsubscribeCloudThreads = null;
   }
+  if (unsubscribeCloudProfile) {
+    unsubscribeCloudProfile();
+    unsubscribeCloudProfile = null;
+  }
   if (!user) return;
-  NexusCloud.ensureUserProfile(user, state).catch(() => {});
+  NexusCloud.ensureUserProfile(user, state)
+    .then((profile) => {
+      if (profile) applyCloudApiKeysToLocal(profile);
+    })
+    .catch(() => {});
+  unsubscribeCloudProfile = NexusCloud.subscribeUserProfile(
+    (profile) => applyCloudApiKeysToLocal(profile),
+    (err) => console.warn("Firestore profile subscribe error:", err)
+  );
   unsubscribeCloudThreads = NexusCloud.subscribeThreads(
     (cloudThreads) => {
-      // Preserve loaded messages for any already-opened thread
       const msgCache = new Map(state.threads.map((t) => [t.id, t.messages]));
-      state.threads = cloudThreads.map((ct) => ({
+      const merged = cloudThreads.map((ct) => ({
         ...ct,
         messages: msgCache.get(ct.id) || []
       }));
+      // Keep any in-progress local thread that hasn't finished its first Firestore snapshot yet
+      state.threads.forEach((localThread) => {
+        if (!merged.some((t) => t.id === localThread.id) && Array.isArray(localThread.messages) && localThread.messages.length > 0) {
+          merged.unshift(localThread);
+        }
+      });
+      state.threads = merged;
       saveStateLocal();
       renderLibrary();
     },
@@ -703,6 +2885,14 @@ document.getElementById("btn-enter-google").addEventListener("click", handleGoog
 document.getElementById("btn-connect-google").addEventListener("click", handleGoogleLogin);
 
 document.getElementById("btn-enter-dev").addEventListener("click", () => {
+  const expectedPin = (state.accessPin || "").trim();
+  const enteredPin = (document.getElementById("access-code-input")?.value || "").trim();
+  if (expectedPin && enteredPin !== expectedPin) {
+    authErrorBanner.textContent = "Código de acceso incorrecto.";
+    authErrorBanner.classList.remove("hidden");
+    return;
+  }
+  authErrorBanner.classList.add("hidden");
   state.authenticated = true;
   state.devMode = true;
   saveStateLocal();
@@ -723,6 +2913,8 @@ document.getElementById("btn-sign-out").addEventListener("click", async () => {
 document.querySelectorAll(".dock-item").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
+
+document.getElementById("btn-notice-go-settings")?.addEventListener("click", openSettingsForApiKey);
 
 document.querySelectorAll(".mode-pill[data-mode]").forEach((pill) => {
   pill.addEventListener("click", () => {
@@ -753,7 +2945,7 @@ document.getElementById("btn-deep-research").addEventListener("click", (e) => {
 
 document.getElementById("btn-send").addEventListener("click", sendCurrentPrompt);
 promptInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && state.sendOnEnter !== false) {
     e.preventDefault();
     sendCurrentPrompt();
   }
@@ -761,11 +2953,117 @@ promptInput.addEventListener("keydown", (e) => {
 
 document.getElementById("btn-attach-file").addEventListener("click", () => document.getElementById("file-input").click());
 document.getElementById("btn-attach-image").addEventListener("click", () => document.getElementById("image-input").click());
-document.getElementById("file-input").addEventListener("change", (e) => handleFiles(e.target.files));
-document.getElementById("image-input").addEventListener("change", (e) => handleFiles(e.target.files));
+document.getElementById("btn-paste-clipboard")?.addEventListener("click", async () => {
+  try {
+    if (navigator.clipboard?.read) {
+      const items = await navigator.clipboard.read();
+      const files = [];
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.includes("svg") ? "svg" : (imgType.split("/")[1] || "png");
+          files.push(new File([blob], `pegado_${Date.now()}.${ext}`, { type: imgType }));
+        }
+      }
+      if (files.length > 0) {
+        handleFiles(files);
+        return;
+      }
+    }
+    if (navigator.clipboard?.readText) {
+      const txt = (await navigator.clipboard.readText() || "").trim();
+      if (/^(?:<\?xml[\s\S]*?\?>\s*)?<svg[\s>][\s\S]*<\/svg>$/i.test(txt)) {
+        await attachSvgMarkupAsRaster(txt, `svg_pegado_${Date.now()}.svg`);
+      } else if (txt) {
+        promptInput.value = (promptInput.value ? promptInput.value + "\n" : "") + txt;
+        promptInput.focus();
+      }
+    }
+  } catch (_) {
+    alert("Usa Ctrl+V para pegar imágenes o texto directamente en el chat.");
+  }
+});
+document.getElementById("file-input").addEventListener("change", (e) => {
+  handleFiles(e.target.files);
+  e.target.value = "";
+});
+document.getElementById("image-input").addEventListener("change", (e) => {
+  handleFiles(e.target.files);
+  e.target.value = "";
+});
 
 document.getElementById("btn-export-bundle").addEventListener("click", () => {
   downloadFile("nexus_web_project.html", state.studioCode || DEFAULT_STUDIO_HTML, "text/html");
+});
+
+// Ctrl+V / Clipboard image & file paste support
+function extractFilesFromClipboard(clipboardData) {
+  const collected = [];
+  if (!clipboardData) return collected;
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    Array.from(clipboardData.items).forEach((item, idx) => {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file) {
+          const ext = (file.type || "").split("/")[1] || "png";
+          const safeName =
+            !file.name || file.name === "image.png"
+              ? `captura_${Date.now()}_${idx}.${ext}`
+              : file.name;
+          try {
+            collected.push(new File([file], safeName, { type: file.type || "image/png" }));
+          } catch (_) {
+            collected.push(file);
+          }
+        }
+      }
+    });
+  }
+  if (collected.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    return Array.from(clipboardData.files);
+  }
+  return collected;
+}
+
+window.addEventListener("paste", async (e) => {
+  if (!state.authenticated && !cloudUser) return;
+  const target = e.target;
+  const isSettingsOrStudioInput =
+    target &&
+    (target.id === "code-editor-textarea" ||
+      target.id === "gemini-api-key-input" ||
+      target.id === "gemini-api-key2-input" ||
+      target.id === "gemini-endpoint-input" ||
+      target.id === "compat-base-url" ||
+      target.id === "compat-model-input" ||
+      target.id === "compat-api-key-input" ||
+      target.id === "custom-system-prompt" ||
+      target.id === "access-pin-input" ||
+      target.id === "server-url-input" ||
+      target.id === "svg-conv-code-input");
+  if (isSettingsOrStudioInput) return;
+
+  const files = extractFilesFromClipboard(e.clipboardData);
+  if (files.length > 0) {
+    e.preventDefault();
+    handleFiles(files);
+    if (!document.getElementById("view-chat").classList.contains("active")) {
+      switchTab("view-chat");
+    }
+    promptInput?.focus();
+    return;
+  }
+
+  const pastedText = (e.clipboardData?.getData("text/plain") || "").trim();
+  if (/^(?:<\?xml[\s\S]*?\?>\s*)?<svg[\s>][\s\S]*<\/svg>$/i.test(pastedText)) {
+    e.preventDefault();
+    await attachSvgMarkupAsRaster(pastedText, `svg_pegado_${Date.now()}.svg`);
+    if (!document.getElementById("view-chat").classList.contains("active")) {
+      switchTab("view-chat");
+    }
+    promptInput?.focus();
+  }
 });
 
 // Drag & Drop support
@@ -809,6 +3107,8 @@ voiceBtn.addEventListener("click", () => {
   recognition.onstart = () => {
     isListening = true;
     voiceBtn.classList.add("listening");
+    const icon = voiceBtn.querySelector(".ms-icon");
+    if (icon) icon.textContent = "stop";
   };
   recognition.onresult = (event) => {
     const transcript = event.results?.[0]?.[0]?.transcript || "";
@@ -817,6 +3117,8 @@ voiceBtn.addEventListener("click", () => {
   recognition.onend = () => {
     isListening = false;
     voiceBtn.classList.remove("listening");
+    const icon = voiceBtn.querySelector(".ms-icon");
+    if (icon) icon.textContent = "mic";
   };
   recognition.start();
 });
@@ -855,7 +3157,7 @@ document.getElementById("btn-studio-save-cloud").addEventListener("click", async
     await pushThreadToNodeServer(getActiveThread() || { id: "studio_sync", title: "Studio", messages: [] });
     savedRemote = true;
   }
-  alert(savedRemote ? "Proyecto guardado en el servidor." : "Guardado localmente. Conecta Google para guardar en Cloud Firestore.");
+  alert(savedRemote ? "Proyecto guardado en el servidor." : "Guardado localmente en el navegador.");
 });
 document.getElementById("btn-studio-reset").addEventListener("click", () => {
   state.studioCode = DEFAULT_STUDIO_HTML;
@@ -867,7 +3169,181 @@ document.getElementById("btn-studio-download").addEventListener("click", () => {
   downloadFile("nexus_studio_app.html", codeEditorTextarea.value || DEFAULT_STUDIO_HTML);
 });
 
-// Settings controls
+// Settings controls — General, Gemini API Keys, SVG, Accessibility, Privacy
+document.getElementById("toggle-forced-offline")?.addEventListener("change", (e) => {
+  state.forcedOffline = e.target.checked;
+  saveStateLocal();
+  updateSyncStatusUi();
+});
+document.getElementById("toggle-send-on-enter")?.addEventListener("change", (e) => {
+  state.sendOnEnter = e.target.checked;
+  saveStateLocal();
+});
+document.getElementById("toggle-autosave-history")?.addEventListener("change", (e) => {
+  state.autoSaveHistory = e.target.checked;
+  saveStateLocal();
+});
+
+aiProviderSelect?.addEventListener("change", (e) => {
+  state.aiProvider = e.target.value || "auto_keyless";
+  saveStateLocal();
+  updateSyncStatusUi();
+});
+
+document.getElementById("btn-save-compat")?.addEventListener("click", () => {
+  const url = (compatBaseUrlInput?.value || "").trim() || "http://localhost:11434/v1";
+  const model = (compatModelInput?.value || "").trim() || "llama3.2";
+  const key = (compatApiKeyInput?.value || "").trim();
+  if (!/^https?:\/\//i.test(url)) {
+    alert("La URL del proveedor compatible debe empezar por http:// o https://");
+    return;
+  }
+  state.compatBaseUrl = url;
+  state.compatModel = model;
+  setStoredCompatApiKey(key);
+  saveStateLocal();
+  updateSyncStatusUi();
+  alert(`Proveedor compatible guardado (${model}).`);
+});
+
+document.getElementById("btn-toggle-key-vis")?.addEventListener("click", (e) => {
+  if (!geminiApiKeyInput) return;
+  const show = geminiApiKeyInput.type === "password";
+  geminiApiKeyInput.type = show ? "text" : "password";
+  const icon = e.currentTarget.querySelector(".ms-icon");
+  if (icon) icon.textContent = show ? "visibility_off" : "visibility";
+});
+
+document.getElementById("btn-save-gemini-key")?.addEventListener("click", async () => {
+  const raw = (geminiApiKeyInput?.value || "").trim();
+  if (!raw) {
+    alert("Pega una API Key de Google AI Studio válida antes de guardar.");
+    return;
+  }
+  setStoredGeminiApiKey(raw);
+  rasterQuotaZeroKeys.delete(raw);
+  updateSyncStatusUi();
+  fetchAvailableGeminiModels(raw);
+  if (cloudUser) {
+    try {
+      await NexusCloud.saveCloudApiKeys({ aiStudioApiKey: raw });
+      alert(`API Key de Google AI Studio guardada en tu cuenta de Google (${cloudUser.email || ""}) y en este navegador.`);
+      return;
+    } catch (err) {
+      console.warn("Cloud API key save error:", err);
+    }
+  }
+  alert("API Key de Google AI Studio guardada localmente. Conecta Google para guardarla en tu cuenta.");
+});
+
+document.getElementById("btn-toggle-key2-vis")?.addEventListener("click", (e) => {
+  if (!geminiApiKey2Input) return;
+  const show = geminiApiKey2Input.type === "password";
+  geminiApiKey2Input.type = show ? "text" : "password";
+  const icon = e.currentTarget.querySelector(".ms-icon");
+  if (icon) icon.textContent = show ? "visibility_off" : "visibility";
+});
+
+document.getElementById("btn-save-gemini-key2")?.addEventListener("click", async () => {
+  const raw = (geminiApiKey2Input?.value || "").trim();
+  if (!raw) {
+    alert("Pega una API Key de Gemini válida antes de guardar.");
+    return;
+  }
+  setStoredSecondaryApiKey(raw);
+  rasterQuotaZeroKeys.delete(raw);
+  updateSyncStatusUi();
+  if (!getStoredGeminiApiKey() || cachedAvailableModels.length === 0) {
+    fetchAvailableGeminiModels(raw);
+  }
+  if (cloudUser) {
+    try {
+      await NexusCloud.saveCloudApiKeys({ geminiApiKey: raw });
+      alert(`API Key de Gemini guardada en tu cuenta de Google (${cloudUser.email || ""}) y en este navegador.`);
+      return;
+    } catch (err) {
+      console.warn("Cloud Gemini API key save error:", err);
+    }
+  }
+  alert("API Key de Gemini guardada localmente. Conecta Google para guardarla en tu cuenta.");
+});
+
+geminiKeyPrioritySelect?.addEventListener("change", (e) => {
+  state.keyPriority = e.target.value;
+  saveStateLocal();
+});
+
+document.getElementById("btn-save-gemini-endpoint")?.addEventListener("click", () => {
+  const raw = (geminiEndpointInput?.value || "").trim();
+  if (raw && !/^https?:\/\//i.test(raw)) {
+    alert("La URL del endpoint debe empezar por http:// o https://");
+    return;
+  }
+  state.geminiEndpoint = raw;
+  saveStateLocal();
+  const keys = getConfiguredApiKeys();
+  if (keys[0]) fetchAvailableGeminiModels(keys[0]);
+  alert(raw ? `Endpoint actualizado: ${raw}` : "Endpoint restaurado al oficial de Gemini.");
+});
+
+document.getElementById("model-select")?.addEventListener("change", (e) => {
+  state.selectedModel = e.target.value;
+  saveStateLocal();
+});
+
+btnClearGeminiKey?.addEventListener("click", async () => {
+  const old = getStoredGeminiApiKey();
+  if (old) rasterQuotaZeroKeys.delete(old);
+  setStoredGeminiApiKey("");
+  if (geminiApiKeyInput) geminiApiKeyInput.value = "";
+  updateSyncStatusUi();
+  if (cloudUser) {
+    await NexusCloud.saveCloudApiKeys({ aiStudioApiKey: "" }).catch(() => {});
+  }
+});
+
+btnClearGeminiKey2?.addEventListener("click", async () => {
+  const old = getStoredSecondaryApiKey();
+  if (old) rasterQuotaZeroKeys.delete(old);
+  setStoredSecondaryApiKey("");
+  if (geminiApiKey2Input) geminiApiKey2Input.value = "";
+  updateSyncStatusUi();
+  if (cloudUser) {
+    await NexusCloud.saveCloudApiKeys({ geminiApiKey: "" }).catch(() => {});
+  }
+});
+
+document.getElementById("temperature-range")?.addEventListener("input", (e) => {
+  state.temperature = Number(e.target.value) / 10;
+  saveStateLocal();
+  const tv = document.getElementById("temp-val");
+  if (tv) tv.textContent = state.temperature.toFixed(1);
+});
+
+document.getElementById("btn-save-system-prompt")?.addEventListener("click", () => {
+  state.customSystemPrompt = (document.getElementById("custom-system-prompt")?.value || "").trim();
+  saveStateLocal();
+  alert("Instrucciones personalizadas guardadas.");
+});
+
+document.getElementById("toggle-auto-svg")?.addEventListener("change", (e) => {
+  state.autoConvertSvg = e.target.checked;
+  saveStateLocal();
+});
+document.getElementById("settings-svg-scale")?.addEventListener("change", (e) => {
+  state.svgDefaultScale = Number(e.target.value || 2);
+  saveStateLocal();
+  const modalScale = document.getElementById("svg-conv-scale");
+  if (modalScale) modalScale.value = String(state.svgDefaultScale);
+});
+document.getElementById("jpeg-quality-range")?.addEventListener("input", (e) => {
+  state.jpegQuality = Number(e.target.value || 92);
+  saveStateLocal();
+  const jv = document.getElementById("jpeg-quality-val");
+  if (jv) jv.textContent = `${state.jpegQuality}%`;
+});
+document.getElementById("btn-settings-open-svg")?.addEventListener("click", () => openSvgConverter());
+
 document.querySelectorAll("[data-theme-set]").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.theme = btn.dataset.themeSet;
@@ -883,12 +3359,54 @@ document.querySelectorAll("[data-accent-set]").forEach((btn) => {
     applyTheme();
   });
 });
+document.getElementById("toggle-high-contrast")?.addEventListener("change", (e) => {
+  state.highContrast = e.target.checked;
+  saveStateLocal();
+  applyTheme();
+});
 document.getElementById("font-scale-range").addEventListener("input", (e) => {
   state.fontScale = Number(e.target.value);
   saveStateLocal();
   applyTheme();
 });
+document.querySelectorAll(".font-preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.fontScale = Number(btn.dataset.fontPreset || 100);
+    saveStateLocal();
+    applyTheme();
+  });
+});
 document.getElementById("btn-quick-theme").addEventListener("click", () => switchTab("view-settings"));
+
+document.getElementById("toggle-alerts-enabled")?.addEventListener("change", (e) => {
+  state.alertsEnabled = e.target.checked;
+  saveStateLocal();
+});
+document.getElementById("btn-save-access-pin")?.addEventListener("click", () => {
+  const pin = (document.getElementById("access-pin-input")?.value || "").trim();
+  state.accessPin = pin;
+  saveStateLocal();
+  alert(pin ? "Código de acceso local guardado." : "Código de acceso local eliminado.");
+});
+document.getElementById("btn-export-chats-json")?.addEventListener("click", () => {
+  downloadFile(
+    `nexus_chats_backup_${Date.now()}.json`,
+    JSON.stringify({ exportedAt: new Date().toISOString(), threads: state.threads }, null, 2),
+    "application/json"
+  );
+});
+document.getElementById("btn-clear-all-history")?.addEventListener("click", () => {
+  if (!confirm("¿Borrar todo el historial local de conversaciones?")) return;
+  state.threads = [];
+  state.activeThreadId = null;
+  saveStateLocal();
+  renderMessages();
+  renderLibrary();
+});
+
+window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
+  if (state.theme === "system") applyTheme();
+});
 
 if (serverUrlInput) serverUrlInput.value = state.serverUrl || "";
 document.getElementById("btn-save-server-url").addEventListener("click", async () => {
@@ -912,6 +3430,7 @@ toolsModal.addEventListener("click", (e) => {
   if (e.target === toolsModal) closeTools();
 });
 document.querySelectorAll(".tool-card").forEach((card) => {
+  if (!card.dataset.toolPrompt) return;
   card.addEventListener("click", () => {
     promptInput.value = card.dataset.toolPrompt + " ";
     closeTools();
@@ -920,24 +3439,112 @@ document.querySelectorAll(".tool-card").forEach((card) => {
   });
 });
 
-const webRecaptchaInput = document.getElementById("web-recaptcha-input");
-if (webRecaptchaInput) {
-  webRecaptchaInput.value = localStorage.getItem("nexus_web_recaptcha_key") || "";
-}
-const btnSaveRecaptcha = document.getElementById("btn-save-recaptcha");
-if (btnSaveRecaptcha) {
-  btnSaveRecaptcha.addEventListener("click", () => {
-    const val = (webRecaptchaInput?.value || "").trim();
-    if (val) {
-      localStorage.setItem("nexus_web_recaptcha_key", val);
-    } else {
-      localStorage.removeItem("nexus_web_recaptcha_key");
-    }
-    window.location.reload();
-  });
+// Automatic SVG -> PNG / JPEG Converter Modal
+const svgConvModal = document.getElementById("svg-converter-modal");
+const svgConvFileInput = document.getElementById("svg-conv-file-input");
+const svgConvScaleSelect = document.getElementById("svg-conv-scale");
+const svgConvAutoFormat = document.getElementById("svg-conv-auto-format");
+const svgConvCodeInput = document.getElementById("svg-conv-code-input");
+const svgConvResult = document.getElementById("svg-conv-result");
+const svgConvPreviewImg = document.getElementById("svg-conv-preview-img");
+const svgConvDims = document.getElementById("svg-conv-dims");
+
+let currentSvgConvOutput = null;
+let currentSvgConvName = "imagen";
+
+function openSvgConverter() {
+  closeTools();
+  svgConvModal?.classList.remove("hidden");
 }
 
-// Firebase Auth listener
+function closeSvgConverter() {
+  svgConvModal?.classList.add("hidden");
+}
+
+async function runSvgModalConversion({ autoDownload = false } = {}) {
+  const code = (svgConvCodeInput?.value || "").trim();
+  if (!code || !code.includes("<svg")) {
+    currentSvgConvOutput = null;
+    svgConvResult?.classList.add("hidden");
+    return;
+  }
+  const scale = Number(svgConvScaleSelect?.value || 2);
+  const res = await convertSvgToRaster(code, { scale });
+  if (!res) {
+    currentSvgConvOutput = null;
+    svgConvResult?.classList.add("hidden");
+    if (svgConvDims) svgConvDims.textContent = "SVG inválido";
+    return;
+  }
+  currentSvgConvOutput = res;
+  if (svgConvPreviewImg) svgConvPreviewImg.src = res.pngDataUrl;
+  if (svgConvDims) svgConvDims.textContent = `${res.width} × ${res.height} px · PNG & JPEG listos`;
+  svgConvResult?.classList.remove("hidden");
+
+  if (autoDownload) {
+    const mode = svgConvAutoFormat?.value || "preview";
+    if (mode === "png") {
+      triggerDownloadDataUrl(res.pngDataUrl, `${currentSvgConvName}.png`);
+    } else if (mode === "jpeg") {
+      triggerDownloadDataUrl(res.jpgDataUrl, `${currentSvgConvName}.jpg`);
+    }
+  }
+}
+
+document.getElementById("btn-open-svg-converter")?.addEventListener("click", openSvgConverter);
+document.getElementById("btn-svg-conv-close")?.addEventListener("click", closeSvgConverter);
+svgConvModal?.addEventListener("click", (e) => {
+  if (e.target === svgConvModal) closeSvgConverter();
+});
+document.getElementById("btn-svg-conv-pick")?.addEventListener("click", () => svgConvFileInput?.click());
+svgConvFileInput?.addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  currentSvgConvName = (file.name || "imagen").replace(/\.svg$/i, "") || "imagen";
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === "string" && svgConvCodeInput) {
+      svgConvCodeInput.value = reader.result;
+      runSvgModalConversion({ autoDownload: true });
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = "";
+});
+svgConvCodeInput?.addEventListener("input", () => runSvgModalConversion({ autoDownload: false }));
+svgConvCodeInput?.addEventListener("paste", () => {
+  setTimeout(() => runSvgModalConversion({ autoDownload: true }), 20);
+});
+svgConvScaleSelect?.addEventListener("change", () => runSvgModalConversion({ autoDownload: false }));
+document.getElementById("btn-svg-conv-dl-png")?.addEventListener("click", () => {
+  if (currentSvgConvOutput?.pngDataUrl) {
+    triggerDownloadDataUrl(currentSvgConvOutput.pngDataUrl, `${currentSvgConvName}.png`);
+  }
+});
+document.getElementById("btn-svg-conv-dl-jpg")?.addEventListener("click", () => {
+  if (currentSvgConvOutput?.jpgDataUrl) {
+    triggerDownloadDataUrl(currentSvgConvOutput.jpgDataUrl, `${currentSvgConvName}.jpg`);
+  }
+});
+document.getElementById("btn-svg-conv-attach")?.addEventListener("click", () => {
+  if (!currentSvgConvOutput) return;
+  pendingAttachments.push({
+    name: `${currentSvgConvName}.png`,
+    type: "image/png",
+    dataUrl: currentSvgConvOutput.pngDataUrl,
+    jpgDataUrl: currentSvgConvOutput.jpgDataUrl,
+    svgCode: currentSvgConvOutput.cleanSvg,
+    originalSvgName: `${currentSvgConvName}.svg`,
+    isSvgConverted: true,
+    textContent: null
+  });
+  renderAttachments();
+  closeSvgConverter();
+  switchTab("view-chat");
+  promptInput?.focus();
+});
+
+// Firebase Auth listener (solo Auth + Firestore opcional, sin App Check ni Firebase AI)
 NexusCloud.init((user) => {
   cloudUser = user;
   if (user) {
@@ -956,3 +3563,7 @@ renderMessages();
 renderLibrary();
 codeEditorTextarea.value = state.studioCode || DEFAULT_STUDIO_HTML;
 detectNodeServer();
+const initialKeys = getConfiguredApiKeys();
+if (initialKeys[0]) {
+  fetchAvailableGeminiModels(initialKeys[0]);
+}

@@ -1,19 +1,24 @@
 package com.example.ui.components
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +33,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -51,13 +57,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -100,6 +109,13 @@ fun ChatArtifactCard(
             if (kb < 1024.0) String.format("%.1f KB", kb) else String.format("%.2f MB", kb / 1024.0)
         }
     }
+    val previewBitmap = remember(artifact.format, artifact.filePath) {
+        if (artifact.format == ArtifactFormat.PNG) {
+            runCatching { BitmapFactory.decodeFile(artifact.filePath) }.getOrNull()
+        } else {
+            null
+        }
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -110,6 +126,17 @@ fun ChatArtifactCard(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (previewBitmap != null) {
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = artifact.fileName,
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -129,6 +156,7 @@ fun ChatArtifactCard(
                                 ArtifactFormat.APK -> Icons.Outlined.Android
                                 ArtifactFormat.AAB -> Icons.Outlined.Inventory2
                                 ArtifactFormat.ZIP -> Icons.Outlined.FolderZip
+                                ArtifactFormat.PNG -> Icons.Outlined.Image
                             },
                             contentDescription = null,
                             modifier = Modifier.size(14.dp)
@@ -144,7 +172,11 @@ fun ChatArtifactCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "$sizeLabel · ${artifact.entryCount} archivos · SHA256 ${artifact.sha256.take(10)}",
+                        text = if (artifact.format == ArtifactFormat.PNG) {
+                            "$sizeLabel · Imagen PNG"
+                        } else {
+                            "$sizeLabel · ${artifact.entryCount} archivos · SHA256 ${artifact.sha256.take(10)}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -155,11 +187,11 @@ fun ChatArtifactCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Button(
                     onClick = onSaveCopy,
@@ -183,7 +215,10 @@ fun ChatArtifactCard(
                 ) {
                     Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("Analizar", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        text = if (artifact.format == ArtifactFormat.PNG) "Editar / Usar" else "Analizar",
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
             }
         }
@@ -598,7 +633,7 @@ fun NexusFormattedMessageBody(
                                                 expanded = showPackMenu,
                                                 onDismissRequest = { showPackMenu = false }
                                             ) {
-                                                ArtifactFormat.entries.forEach { fmt ->
+                                                ArtifactFormat.packageFormats.forEach { fmt ->
                                                     DropdownMenuItem(
                                                         text = { Text("Crear ${fmt.label} e insertar") },
                                                         onClick = {
