@@ -241,6 +241,8 @@ function hasAnyGeminiApiKey() {
   return getConfiguredApiKeys().length > 0;
 }
 
+const GOOGLE_LOGO_SVG_HTML = `<svg class="google-logo-svg" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>`;
+
 // DOM refs
 const authGate = document.getElementById("auth-gate");
 const authErrorBanner = document.getElementById("auth-error-banner");
@@ -458,30 +460,39 @@ function updateSyncStatusUi() {
     librarySyncSubtitle.textContent = "Modo Offline: guardado localmente en tu navegador.";
     document.getElementById("btn-connect-google").textContent = "Modo Offline activo";
   } else if (cloudUser) {
-    syncBadge.innerHTML = `${msIconHtml("cloud_done")}<span>Cloud + ${engine.label}</span>`;
+    syncBadge.innerHTML = `${GOOGLE_LOGO_SVG_HTML}<span>${engine.label}</span>`;
     syncBadge.className = "status-badge online";
     googleAccountLabel.textContent = `Google: ${cloudUser.email || cloudUser.displayName}`;
     cloudStatusDetail.textContent =
-      "Conectado a Cloud Firestore para sincronizar tus chats y proyectos. El motor de IA funciona sin API Key o con tu clave opcional.";
-    librarySyncSubtitle.textContent = "Sincronizado en tiempo real con Firebase Cloud Firestore.";
-    document.getElementById("btn-connect-google").textContent = "Conectado";
+      "Conectado con tu cuenta de Google. Tus chats, claves y proyectos se sincronizan automáticamente.";
+    librarySyncSubtitle.textContent = "Sincronizado con tu cuenta de Google.";
+    const btnConnect = document.getElementById("btn-connect-google");
+    if (btnConnect) {
+      btnConnect.innerHTML = `${GOOGLE_LOGO_SVG_HTML}<span>Sesión iniciada</span>`;
+    }
   } else if (nodeServerInfo.available) {
     syncBadge.innerHTML = `${msIconHtml("dns")}<span>Servidor Node</span>`;
     syncBadge.className = "status-badge online";
     googleAccountLabel.textContent = "Sin cuenta Google (usando servidor Node)";
     cloudStatusDetail.textContent = `Conectado al servidor backend (${nodeServerInfo.baseUrl}).`;
     librarySyncSubtitle.textContent = "Guardado en el servidor backend.";
-    document.getElementById("btn-connect-google").textContent = "Conectar con Google";
+    const btnConnect = document.getElementById("btn-connect-google");
+    if (btnConnect) {
+      btnConnect.innerHTML = `${GOOGLE_LOGO_SVG_HTML}<span>Iniciar sesión con Google</span>`;
+    }
   } else {
     syncBadge.innerHTML = `${msIconHtml(engine.icon)}<span>${engine.label}</span>`;
     syncBadge.className = "status-badge online";
     googleAccountLabel.textContent = hasKey
-      ? "Modo local · Gemini Key activa (opcional: conecta Google para Cloud)"
-      : "IA gratuita integrada lista sin API Key (opcional: conecta Google para Cloud)";
+      ? "Modo local · Gemini Key activa (opcional: inicia sesión con Google)"
+      : "IA gratuita integrada lista sin API Key (opcional: inicia sesión con Google)";
     cloudStatusDetail.textContent =
-      "Tus chats se guardan en localStorage. La IA responde directamente sin clave de Gemini ni Google AI Studio.";
+      "Tus chats se guardan en tu navegador. La IA responde directamente sin clave de Gemini ni Google AI Studio.";
     librarySyncSubtitle.textContent = "Guardado localmente en tu navegador.";
-    document.getElementById("btn-connect-google").textContent = "Conectar con Google";
+    const btnConnect = document.getElementById("btn-connect-google");
+    if (btnConnect) {
+      btnConnect.innerHTML = `${GOOGLE_LOGO_SVG_HTML}<span>Iniciar sesión con Google</span>`;
+    }
   }
   if (summaryEl) {
     summaryEl.textContent = cloudUser
@@ -621,6 +632,116 @@ function triggerDownloadDataUrl(dataUrl, filename) {
   a.remove();
 }
 
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function showToastPill(msg) {
+  let toast = document.getElementById("toast-pill");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "toast-pill";
+    toast.className = "toast-pill";
+    document.body.appendChild(toast);
+  }
+  toast.innerHTML = `${msIconHtml("auto_awesome")}<span>${escapeHtml(msg)}</span>`;
+  toast.classList.add("visible");
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => {
+    toast.classList.remove("visible");
+  }, 3200);
+}
+
+let currentPreviewText = "";
+let currentPreviewName = "";
+function openTextPreview(name, content, sizeBytes, lineCount) {
+  currentPreviewText = content || "";
+  currentPreviewName = name || "Texto empaquetado";
+  const modal = document.getElementById("text-preview-modal");
+  const title = document.getElementById("text-preview-title");
+  const meta = document.getElementById("text-preview-meta");
+  const body = document.getElementById("text-preview-body");
+  if (!modal || !title || !body) return;
+
+  title.textContent = currentPreviewName;
+  const lines = lineCount || (content ? content.split("\n").length : 0);
+  const size = formatBytes(sizeBytes || (content ? new Blob([content]).size : 0));
+  const charCount = (content || "").length;
+  if (meta) {
+    meta.textContent = `${lines} líneas · ${charCount.toLocaleString()} caracteres · ${size}`;
+  }
+  body.textContent = content || "(vacío)";
+  modal.classList.remove("hidden");
+}
+
+function closeTextPreview() {
+  const modal = document.getElementById("text-preview-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function packageTextAsAttachment(text, customName = null) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return null;
+  const lines = trimmed.split("\n");
+  const lineCount = lines.length;
+  const sizeBytes = new Blob([trimmed]).size;
+
+  let name = customName;
+  if (!name) {
+    if (/^\s*[\{\[][\s\S]*[\}\]]\s*$/.test(trimmed)) {
+      try {
+        JSON.parse(trimmed);
+        name = `datos_${Date.now()}.json`;
+      } catch (_) {}
+    }
+    if (!name && /<!doctype\s+html|<html|<body|<script|<div[\s>]/i.test(trimmed)) {
+      name = `codigo_${Date.now()}.html`;
+    }
+    if (!name && /(import\s+.*?from|export\s+const|function\s+[a-zA-Z0-9_]+\s*\(|class\s+[a-zA-Z0-9_]+)/.test(trimmed)) {
+      name = `codigo_${Date.now()}.ts`;
+    }
+    if (!name && /(def\s+[a-zA-Z0-9_]+\s*\(|import\s+[a-zA-Z0-9_]+|from\s+[a-zA-Z0-9_]+\s+import)/.test(trimmed)) {
+      name = `script_${Date.now()}.py`;
+    }
+    if (!name) {
+      const firstLine = lines[0].replace(/^[#\/\*\-\s\d\.\:\>]+/, "").trim();
+      if (firstLine && firstLine.length > 3 && firstLine.length < 35 && !/[<>{}\[\];=]/.test(firstLine)) {
+        const safeSlug = firstLine.replace(/[^a-zA-Z0-9_\u00C0-\u017F\s\-]/g, "").trim().replace(/\s+/g, "_");
+        if (safeSlug) name = `${safeSlug.slice(0, 28)}.txt`;
+      }
+    }
+    if (!name) {
+      const idx = pendingAttachments.filter((a) => a.isPastedSnippet).length + 1;
+      name = `Texto pegado ${idx}.txt`;
+    }
+  }
+
+  const attachment = {
+    name,
+    type: name.endsWith(".json")
+      ? "application/json"
+      : name.endsWith(".html")
+      ? "text/html"
+      : name.endsWith(".py") || name.endsWith(".ts") || name.endsWith(".js")
+      ? "text/plain"
+      : "text/plain",
+    dataUrl: null,
+    textContent: trimmed,
+    sizeBytes,
+    lineCount,
+    isPastedSnippet: true,
+    createdAt: Date.now()
+  };
+
+  pendingAttachments.push(attachment);
+  renderAttachments();
+  showToastPill(`Texto largo empaquetado como archivo (${lineCount} líneas · ${formatBytes(sizeBytes)})`);
+  return attachment;
+}
+
 function renderAttachments() {
   if (pendingAttachments.length === 0) {
     attachmentsStrip.classList.add("hidden");
@@ -632,15 +753,59 @@ function renderAttachments() {
   pendingAttachments.forEach((att, idx) => {
     const chip = document.createElement("div");
     chip.className = "attach-chip";
+    const isTextDoc = att.textContent && (!att.dataUrl || !att.type?.startsWith("image/"));
+
     if (att.dataUrl && att.type.startsWith("image/")) {
       const img = document.createElement("img");
       img.src = att.dataUrl;
       img.alt = att.name;
       chip.appendChild(img);
+    } else if (isTextDoc) {
+      chip.classList.add("text-artifact");
+      const iconSpan = document.createElement("span");
+      iconSpan.className = "ms-icon ms-icon-sm";
+      iconSpan.style.color = "var(--primary)";
+      iconSpan.textContent = /\.(json|js|ts|py|html|css|sql|sh)$/i.test(att.name) ? "code" : "description";
+      chip.appendChild(iconSpan);
     }
+
     const nameSpan = document.createElement("span");
+    nameSpan.className = "chip-name";
     nameSpan.textContent = att.name;
     chip.appendChild(nameSpan);
+
+    if (isTextDoc) {
+      const lines = att.lineCount || att.textContent.split("\n").length;
+      const sizeStr = formatBytes(att.sizeBytes || new Blob([att.textContent]).size);
+      const metaBadge = document.createElement("span");
+      metaBadge.className = "chip-badge";
+      metaBadge.textContent = `${lines} lín · ${sizeStr}`;
+      chip.appendChild(metaBadge);
+
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "chip-dl-btn";
+      viewBtn.title = "Ver contenido";
+      viewBtn.innerHTML = `${msIconHtml("visibility")}<span>Ver</span>`;
+      viewBtn.addEventListener("click", () => openTextPreview(att.name, att.textContent, att.sizeBytes, lines));
+      chip.appendChild(viewBtn);
+
+      if (att.isPastedSnippet) {
+        const unpackBtn = document.createElement("button");
+        unpackBtn.type = "button";
+        unpackBtn.className = "chip-dl-btn";
+        unpackBtn.title = "Desempaquetar y editar en el campo de texto";
+        unpackBtn.innerHTML = `${msIconHtml("unarchive")}<span>Extraer</span>`;
+        unpackBtn.addEventListener("click", () => {
+          pendingAttachments.splice(idx, 1);
+          renderAttachments();
+          promptInput.value = (promptInput.value ? promptInput.value + "\n\n" : "") + att.textContent;
+          promptInput.focus();
+          showToastPill("Texto desempaquetado en el campo de texto");
+        });
+        chip.appendChild(unpackBtn);
+      }
+    }
 
     if (att.isSvgConverted && att.dataUrl) {
       const badge = document.createElement("span");
@@ -721,9 +886,18 @@ function renderMessages() {
           img.className = "msg-thumb";
           attWrap.appendChild(img);
         } else {
-          const pill = document.createElement("span");
-          pill.className = "msg-file-pill";
-          pill.innerHTML = `${msIconHtml("attach_file")}<span>${escapeHtml(att.name)}</span>`;
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "msg-file-pill btn-clickable-pill";
+          const lines = att.lineCount || (att.textContent ? att.textContent.split("\n").length : null);
+          const sizeStr = formatBytes(att.sizeBytes || (att.textContent ? new Blob([att.textContent]).size : 0));
+          const subInfo = lines ? ` · ${lines} lín` : "";
+          const iconName = /\.(json|js|ts|py|html|css|sql|sh)$/i.test(att.name) ? "code" : "description";
+          pill.innerHTML = `${msIconHtml(iconName)}<span>${escapeHtml(att.name)}</span><span class="pill-meta">(${sizeStr}${subInfo})</span>`;
+          if (att.textContent) {
+            pill.title = "Haz clic para ver el contenido completo";
+            pill.addEventListener("click", () => openTextPreview(att.name, att.textContent, att.sizeBytes, lines));
+          }
           attWrap.appendChild(pill);
         }
       });
@@ -1584,7 +1758,7 @@ async function callOfficialGeminiRest({
       }
     } else if (att.textContent) {
       currentParts.push({
-        text: `\n[Archivo adjunto: ${att.name}]\n${att.textContent.slice(0, 15000)}`
+        text: `\n[Archivo adjunto: ${att.name}]\n${att.textContent.slice(0, 200000)}`
       });
     }
   }
@@ -1924,7 +2098,8 @@ function buildOpenAiMessages({
         userText += `\n[Imagen adjunta por el usuario: ${att.name || "imagen"}${dims}]`;
       }
     } else if (att.textContent) {
-      userText += `\n\n[Archivo adjunto: ${att.name}]\n${att.textContent.slice(0, 4500)}`;
+      const maxAttChars = maxTotalChars > 16000 ? 32000 : 7500;
+      userText += `\n\n[Archivo adjunto: ${att.name}]\n${att.textContent.slice(0, maxAttChars)}`;
     }
   }
 
@@ -2075,7 +2250,7 @@ async function tryLlm7KeylessFallback({
       wantsImage,
       includeVision: useVision,
       webContext,
-      maxTotalChars: 11000,
+      maxTotalChars: 32000,
       resizedImagesMap
     });
     try {
@@ -2215,6 +2390,28 @@ async function callKeylessPublicAi({ promptText, mode, attachments, history, sig
     if (visionRes) return visionRes;
   }
 
+  // 3b. Long text & document handling: bypass Pollinations' 16,000 char hard limit
+  const totalUserChars =
+    (promptText || "").length +
+    (attachments || []).reduce((acc, a) => acc + (a.textContent?.length || 0), 0);
+
+  if (totalUserChars > 7000 && !hasImageAttachment && !wantsImage) {
+    onProgress?.("Procesando texto de gran capacidad (motor extendido)...");
+    const highCapRes = await tryLlm7KeylessFallback({
+      mode,
+      promptText,
+      attachments,
+      history,
+      wantsImage: false,
+      webContext,
+      resizedImagesMap,
+      hasImageAttachment: false,
+      signal,
+      onProgress
+    });
+    if (highCapRes) return highCapRes;
+  }
+
   // 4. Keyless chat/code/data/SVG via Pollinations (strictly <= 9,500 chars & text-safe, no huge base64!)
   const callPollinationsText = async (forceSvg = false) => {
     const effectivePrompt =
@@ -2303,10 +2500,26 @@ async function callKeylessPublicAi({ promptText, mode, attachments, history, sig
       const waitMatch = String(errMsg).match(/retry after\s+(\d+)\s*s/i);
       const waitSec = waitMatch ? Number(waitMatch[1]) : 0;
 
-      // Shrink and retry cleanly if prompt length exceeded server limit
-      if (/too long|16,?000|token|length/i.test(errMsg) && attemptIdx === 0) {
-        maxChars = 4500;
-        continue;
+      // On length/token limits, immediately try extended context keyless fallback
+      if (/too long|16,?000|token|length/i.test(errMsg)) {
+        onProgress?.("Texto extenso detectado: procesando con motor de contexto ampliado...");
+        const backup = await tryLlm7KeylessFallback({
+          mode,
+          promptText: effectivePrompt,
+          attachments,
+          history,
+          wantsImage: forceSvg,
+          webContext,
+          resizedImagesMap,
+          hasImageAttachment: false,
+          signal,
+          onProgress
+        });
+        if (backup) return backup;
+        if (attemptIdx === 0) {
+          maxChars = 4500;
+          continue;
+        }
       }
 
       // Try alternative keyless provider immediately before waiting
@@ -2360,7 +2573,8 @@ async function callOpenAiCompatibleApi({ promptText, mode, attachments, history,
     attachments,
     history,
     wantsImage,
-    includeVision: true
+    includeVision: true,
+    maxTotalChars: 64000
   });
 
   const res = await fetchWithTimeout(
@@ -2951,6 +3165,20 @@ promptInput.addEventListener("keydown", (e) => {
   }
 });
 
+promptInput.addEventListener("paste", async (e) => {
+  const pastedText = (e.clipboardData?.getData("text/plain") || "").trim();
+  if (/^(?:<\?xml[\s\S]*?\?>\s*)?<svg[\s>][\s\S]*<\/svg>$/i.test(pastedText)) {
+    e.preventDefault();
+    await attachSvgMarkupAsRaster(pastedText, `svg_pegado_${Date.now()}.svg`);
+    return;
+  }
+  if (pastedText.length >= 800 || pastedText.split("\n").length >= 20) {
+    e.preventDefault();
+    packageTextAsAttachment(pastedText);
+    promptInput.focus();
+  }
+});
+
 document.getElementById("btn-attach-file").addEventListener("click", () => document.getElementById("file-input").click());
 document.getElementById("btn-attach-image").addEventListener("click", () => document.getElementById("image-input").click());
 document.getElementById("btn-paste-clipboard")?.addEventListener("click", async () => {
@@ -2975,6 +3203,8 @@ document.getElementById("btn-paste-clipboard")?.addEventListener("click", async 
       const txt = (await navigator.clipboard.readText() || "").trim();
       if (/^(?:<\?xml[\s\S]*?\?>\s*)?<svg[\s>][\s\S]*<\/svg>$/i.test(txt)) {
         await attachSvgMarkupAsRaster(txt, `svg_pegado_${Date.now()}.svg`);
+      } else if (txt.length >= 800 || txt.split("\n").length >= 20) {
+        packageTextAsAttachment(txt);
       } else if (txt) {
         promptInput.value = (promptInput.value ? promptInput.value + "\n" : "") + txt;
         promptInput.focus();
@@ -2995,6 +3225,29 @@ document.getElementById("image-input").addEventListener("change", (e) => {
 
 document.getElementById("btn-export-bundle").addEventListener("click", () => {
   downloadFile("nexus_web_project.html", state.studioCode || DEFAULT_STUDIO_HTML, "text/html");
+});
+
+// Text Preview Modal Bindings (Claude-style text view/unpack/copy)
+document.getElementById("btn-text-preview-close")?.addEventListener("click", closeTextPreview);
+document.getElementById("btn-text-preview-ok")?.addEventListener("click", closeTextPreview);
+document.getElementById("btn-text-preview-copy")?.addEventListener("click", async () => {
+  if (!currentPreviewText) return;
+  try {
+    await navigator.clipboard.writeText(currentPreviewText);
+    showToastPill("Texto copiado al portapapeles");
+  } catch (_) {
+    showToastPill("Selecciona el texto para copiarlo manualmente");
+  }
+});
+document.getElementById("btn-text-preview-unpack")?.addEventListener("click", () => {
+  if (!currentPreviewText) return;
+  promptInput.value = (promptInput.value ? promptInput.value + "\n\n" : "") + currentPreviewText;
+  promptInput.focus();
+  closeTextPreview();
+  showToastPill("Texto desempaquetado en el campo de texto");
+});
+document.getElementById("text-preview-modal")?.addEventListener("click", (e) => {
+  if (e.target.id === "text-preview-modal") closeTextPreview();
 });
 
 // Ctrl+V / Clipboard image & file paste support
@@ -3063,6 +3316,16 @@ window.addEventListener("paste", async (e) => {
       switchTab("view-chat");
     }
     promptInput?.focus();
+    return;
+  }
+
+  if (target !== promptInput && (pastedText.length >= 800 || pastedText.split("\n").length >= 20)) {
+    e.preventDefault();
+    packageTextAsAttachment(pastedText);
+    if (!document.getElementById("view-chat").classList.contains("active")) {
+      switchTab("view-chat");
+    }
+    promptInput?.focus();
   }
 });
 
@@ -3083,9 +3346,13 @@ window.addEventListener("drop", (e) => {
   if (e.dataTransfer?.files?.length) {
     handleFiles(e.dataTransfer.files);
   } else {
-    const droppedText = e.dataTransfer?.getData("text/plain");
+    const droppedText = (e.dataTransfer?.getData("text/plain") || "").trim();
     if (droppedText) {
-      promptInput.value = (promptInput.value ? promptInput.value + "\n" : "") + droppedText;
+      if (droppedText.length >= 800 || droppedText.split("\n").length >= 20) {
+        packageTextAsAttachment(droppedText);
+      } else {
+        promptInput.value = (promptInput.value ? promptInput.value + "\n" : "") + droppedText;
+      }
     }
   }
 });

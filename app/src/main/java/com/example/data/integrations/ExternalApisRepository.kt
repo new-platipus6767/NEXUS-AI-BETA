@@ -353,9 +353,10 @@ class ExternalApisRepository {
                             "Tu clave de $sourceLabel fue rechazada ($errDetail). Verifica la clave en Ajustes -> API Keys."
                         )
                     }
-                    lastError = IllegalStateException("$sourceLabel HTTP ${resp.code}: $errDetail")
+                    val err = IllegalStateException("$sourceLabel HTTP ${resp.code}: $errDetail")
+                    lastError = err
                     val retryNext = idx < candidateModels.lastIndex && (resp.code == 404 || resp.code == 429 || resp.code >= 500)
-                    if (!retryNext) throw lastError!!
+                    if (!retryNext) throw err
                     return@use
                 }
                 val root = JSONObject(raw)
